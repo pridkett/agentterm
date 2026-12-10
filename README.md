@@ -30,6 +30,9 @@ claude mcp add lord -- agentterm mcp --cols 80 --rows 25 \
 ```
 
 Or let the agent choose the command with `agentterm mcp --open`.
+[docs/agents.md](docs/agents.md) has setup for Claude Code, Codex and other
+MCP clients, rules to paste into an agent's instructions, and a per-project
+launch recipe template.
 
 The MCP tools:
 
