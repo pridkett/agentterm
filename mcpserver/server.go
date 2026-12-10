@@ -144,6 +144,7 @@ type startIn struct {
 	CellHeight int      `json:"cell_height,omitempty" jsonschema:"cell height in pixels"`
 	Profile    string   `json:"profile,omitempty" jsonschema:"kitty, kitty-silent (claims kitty, never answers graphics), ansi or plain"`
 	Env        []string `json:"env,omitempty" jsonschema:"extra KEY=VALUE environment entries"`
+	ReplyDelay int      `json:"reply_delay_ms,omitempty" jsonschema:"answer the program's terminal queries this many ms late, like a slow or remote terminal, to test probe timeouts"`
 	WaitFor    string   `json:"wait_for,omitempty" jsonschema:"text to wait for before returning"`
 	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"how long to wait for wait_for (default 10000)"`
 	Screenshot bool     `json:"screenshot,omitempty" jsonschema:"also return a PNG"`
@@ -315,6 +316,9 @@ func (s *Server) start(ctx context.Context, in startIn) (*mcp.CallToolResult, er
 		o.Profile = term.Profile(in.Profile)
 	}
 	o.Env = append(append([]string(nil), o.Env...), in.Env...)
+	if in.ReplyDelay > 0 {
+		o.ReplyDelay = time.Duration(in.ReplyDelay) * time.Millisecond
+	}
 	s.Close()
 	t, err := s.opts.Starter(o)
 	if err != nil {

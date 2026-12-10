@@ -192,3 +192,18 @@ func TestResizeAndErrors(t *testing.T) {
 		t.Fatal("unknown profile accepted")
 	}
 }
+
+func TestReplyDelay(t *testing.T) {
+	tm, err := Start(Options{
+		Argv: []string{os.Args[0], "-test.run=^$"}, Cols: 40, Rows: 10, ReplyDelay: 300 * time.Millisecond,
+		Env: []string{"AGENTTERM_TERM_HELPER=1", "GORACE=atexit_sleep_ms=0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+	r := wait(t, tm, Cond{Cond: session.Cond{Text: "graphics=true"}})
+	if r.Waited < 300*time.Millisecond {
+		t.Fatalf("answered after %v, before the delay", r.Waited)
+	}
+}

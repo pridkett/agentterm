@@ -85,6 +85,9 @@ type Options struct {
 	// Recorder, if set, is told about input sent and resizes, alongside
 	// Output, to record a whole session.
 	Recorder Recorder
+	// ReplyDelay holds back the terminal's answers to the program's
+	// queries, as a slow or remote terminal would.
+	ReplyDelay time.Duration
 	// Transport, if set, is used instead of starting Argv locally (SSH).
 	Transport session.Transport
 }
@@ -150,7 +153,7 @@ func Start(opts Options) (*Terminal, error) {
 	t := &Terminal{opts: opts, store: kitty.NewStore(kitty.Limits{})}
 	cfg := session.Config{
 		Argv: opts.Argv, Dir: opts.Dir, Cols: opts.Cols, Rows: opts.Rows,
-		CellSize: opts.CellSize, Output: opts.Output,
+		CellSize: opts.CellSize, Output: opts.Output, ReplyDelay: opts.ReplyDelay,
 	}
 	if err := opts.Profile.Valid(); err != nil {
 		return nil, err
