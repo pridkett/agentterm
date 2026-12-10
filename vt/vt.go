@@ -234,6 +234,14 @@ func (t *Terminal) MoveCursor(x, y int) {
 	t.scr.cur.wrap = false
 }
 
+// Reply sends an answer to the program, as the terminal's own replies do.
+// Graphics hooks use it to acknowledge commands.
+func (t *Terminal) Reply(s string) { t.reply(s) }
+
+// LineFeed moves the cursor down a row, scrolling at the bottom margin as a
+// line feed would. Graphics hooks use it to move below an image.
+func (t *Terminal) LineFeed() { t.lineFeed() }
+
 // Modes returns the modes the program has set.
 func (t *Terminal) Modes() Modes { return t.modes }
 
