@@ -83,6 +83,13 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.mcp.Run(ctx, &mcp.StdioTransport{})
 }
 
+// Current returns the running terminal, or nil.
+func (s *Server) Current() *term.Terminal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.t
+}
+
 // Close hangs up the running program, if any.
 func (s *Server) Close() {
 	s.mu.Lock()

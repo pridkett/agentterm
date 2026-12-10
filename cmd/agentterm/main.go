@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/pridkett/agentterm/input"
+	"github.com/pridkett/agentterm/liveview"
 	"github.com/pridkett/agentterm/mcpserver"
 	"github.com/pridkett/agentterm/record"
 	"github.com/pridkett/agentterm/render"
@@ -89,6 +90,8 @@ type common struct {
 	knownHosts  string
 	record      string
 	replyDelay  time.Duration
+	view        string
+	viewPublic  bool
 }
 
 func newFlags(name string, stderr io.Writer) *common {
@@ -111,6 +114,8 @@ func newFlags(name string, stderr io.Writer) *common {
 	c.fs.StringVar(&c.sshCommand, "ssh-command", "", "remote command instead of a shell")
 	c.fs.StringVar(&c.knownHosts, "known-hosts", "", "known_hosts file (default ~/.ssh/known_hosts)")
 	c.fs.DurationVar(&c.replyDelay, "reply-delay", 0, "answer the program's terminal queries this late (e.g. 300ms), like a remote terminal")
+	c.fs.StringVar(&c.view, "view", "", "serve a live, read-only view of the screen at this address (e.g. 127.0.0.1:7681)")
+	c.fs.BoolVar(&c.viewPublic, "view-public", false, "allow --view on a non-loopback address")
 	c.fs.StringVar(&c.record, "record", "", "record each start as an asciicast v2 file (FILE, FILE-2, ...)")
 	if name == "mcp" {
 		c.fs.BoolVar(&c.open, "open", false, "let the start tool run any command")
@@ -194,6 +199,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer stop()
 	if args[0] == "mcp" {
 		srv := mcpserver.New(mcpserver.Options{Defaults: o, Open: c.open, Settle: c.settle, Version: version, Starter: starter})
+		if err := c.serveView(ctx, srv.Current, stderr); err != nil {
+			fmt.Fprintln(stderr, "agentterm:", err)
+			return 2
+		}
 		if err := srv.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintln(stderr, "agentterm:", err)
 			return 1
@@ -257,6 +266,10 @@ func runScript(ctx context.Context, c *common, o term.Options, starter func(term
 		return 1
 	}
 	defer t.Close()
+	if err := c.serveView(ctx, func() *term.Terminal { return t }, stderr); err != nil {
+		fmt.Fprintln(stderr, "agentterm:", err)
+		return 2
+	}
 	r := &script.Runner{T: t, Out: stdout, Dir: dir, Timeout: c.timeout, Settle: c.settle}
 	if err := r.Run(ctx, src); err != nil {
 		fmt.Fprintln(stderr, "agentterm:", err)
@@ -382,4 +395,24 @@ func replay(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// serveView starts the live view when --view is set. It reports the URL on
+// stderr, since stdout may be the MCP channel.
+func (c *common) serveView(ctx context.Context, src liveview.Source, stderr io.Writer) error {
+	if c.view == "" {
+		return nil
+	}
+	errc := make(chan error, 1)
+	ready := make(chan string, 1)
+	go func() {
+		errc <- liveview.Serve(ctx, c.view, c.viewPublic, src, func(addr string) { ready <- addr })
+	}()
+	select {
+	case addr := <-ready:
+		fmt.Fprintf(stderr, "agentterm: live view at http://%s/\n", addr)
+		return nil
+	case err := <-errc:
+		return err
+	}
 }

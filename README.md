@@ -89,6 +89,18 @@ log
 See `go doc github.com/pridkett/agentterm/script` for every command, and run
 `agentterm keys` for the key names.
 
+## Watch it live
+
+`--view 127.0.0.1:7681` serves a read-only page that shows the screen,
+Kitty images included. It updates as the program draws, so a person can
+watch what an agent is doing:
+
+```sh
+claude mcp add lord -- agentterm mcp --view 127.0.0.1:7681 -- lord -a Tester
+```
+
+The view binds only to loopback addresses unless `--view-public` is given.
+
 ## Record and replay
 
 `--record session.cast` writes each start as an asciicast v2 file (asciinema
@@ -147,4 +159,5 @@ context.
 | `mcpserver` | The MCP tools agents use |
 | `script` | The script player behind `agentterm run` |
 | `record` | asciicast v2 recording and deterministic replay |
+| `liveview` | Read-only live web view of the screen |
 | `cmd/agentterm` | The command-line tool |
