@@ -131,7 +131,7 @@ func TestPlayThroughMCP(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if got := strings.Join(names, " "); got != "graphics_log keys mouse resize screen screenshot start stop type wait_for" {
+	if got := strings.Join(names, " "); got != "graphics_log inspect keys mouse resize screen screenshot start stop type wait_for" {
 		t.Fatalf("tools = %s", got)
 	}
 
@@ -163,6 +163,11 @@ func TestPlayThroughMCP(t *testing.T) {
 		t.Fatalf("screenshot state: %s", text)
 	}
 
+	text, _, _ = call(t, cs, "inspect", map[string]any{"row": 1, "rows": 1})
+	if !strings.Contains(text, `row 1 col 1-9 fg=default(#d0d0d0) bg=default(#000000) "MAIN MENU"`) ||
+		!strings.Contains(text, "image #9 covers col 30-31, row 1-1") {
+		t.Fatalf("inspect: %s", text)
+	}
 	text, _, _ = call(t, cs, "mouse", map[string]any{"col": 3, "row": 2})
 	if !strings.Contains(text, "[mouse]") {
 		t.Fatalf("click: %s", text)
