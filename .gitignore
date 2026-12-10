@@ -1,0 +1,4 @@
+/agentterm
+/dist/
+*.test
+*.out
