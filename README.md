@@ -145,6 +145,19 @@ context.
 - **Rendering:** embedded Go Mono, with box-drawing and block characters
   drawn from geometry so BBS art joins without gaps.
 
+## Compare with a real terminal
+
+`agentterm conformance` holds test patterns where emulators often disagree:
+box drawing, blocks, colors, wide characters, pending wrap, and Kitty
+placement, z-order, scrolling and deletion. To compare one case:
+1. Run `agentterm conformance show NAME` in kitty and screenshot the window.
+2. Run `agentterm conformance render NAME out.png`, or `render-all DIR` for
+   every case.
+3. Compare the two images.
+
+Known differences: dashed box lines are drawn solid and rounded corners
+square; the diagonals ╱╲╳ and CJK use a fallback box.
+
 ## Layout
 
 | Package | Purpose |
@@ -160,4 +173,5 @@ context.
 | `script` | The script player behind `agentterm run` |
 | `record` | asciicast v2 recording and deterministic replay |
 | `liveview` | Read-only live web view of the screen |
+| `conformance` | Test patterns for comparing with a real terminal |
 | `cmd/agentterm` | The command-line tool |

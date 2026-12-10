@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pridkett/agentterm/conformance"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/liveview"
 	"github.com/pridkett/agentterm/mcpserver"
@@ -56,6 +57,8 @@ usage:
                                                   drive a remote host (a BBS) over SSH instead
   agentterm replay [--at SECONDS] [--shot FILE] [--every SECONDS --out DIR] CAST
                                                   replay a --record cast: screen text and PNGs
+  agentterm conformance list|show NAME|render NAME PNG|render-all DIR
+                                                  test patterns to compare with a real terminal
   agentterm keys                                  list key names for keys tools and scripts
 
 flags:
@@ -161,6 +164,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "replay":
 		return replay(args[1:], stdout, stderr)
+	case "conformance":
+		return conform(args[1:], stdin, stdout, stderr)
 	case "mcp", "run":
 	default:
 		fmt.Fprintf(stderr, "agentterm: unknown command %q (mcp, run, replay or keys)\n", args[0])
@@ -415,4 +420,86 @@ func (c *common) serveView(ctx context.Context, src liveview.Source, stderr io.W
 	case err := <-errc:
 		return err
 	}
+}
+
+func conform(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("conformance", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cell := fs.String("cell", "10x20", "cell size in pixels for render, WxH")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	a := fs.Args()
+	if len(a) == 0 {
+		a = []string{"list"}
+	}
+	var cw, ch int
+	if _, err := fmt.Sscanf(*cell, "%dx%d", &cw, &ch); err != nil || cw < 1 || ch < 1 {
+		fmt.Fprintln(stderr, "agentterm conformance: --cell wants WxH")
+		return 2
+	}
+	render := func(c conformance.Case, path string) error {
+		p, err := record.NewPlayer(record.Header{Width: c.Cols, Height: c.Rows,
+			AgentTerm: &record.Extra{CellWidth: cw, CellHeight: ch, Profile: "kitty"}},
+			[]record.Event{{Code: "o", Data: c.Stream()}}, term.Options{})
+		if err != nil {
+			return err
+		}
+		defer p.Close()
+		if err := p.Until(1); err != nil {
+			return err
+		}
+		s, err := p.T.Snapshot(term.SnapshotOptions{Image: true})
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, s.PNG, 0o644)
+	}
+	lookup := func(name string) (conformance.Case, bool) {
+		c, ok := conformance.Find(name)
+		if !ok {
+			fmt.Fprintf(stderr, "agentterm conformance: no case %q (run agentterm conformance list)\n", name)
+		}
+		return c, ok
+	}
+	switch {
+	case a[0] == "list":
+		for _, c := range conformance.Cases() {
+			fmt.Fprintf(stdout, "%-14s %dx%d  %s\n", c.Name, c.Cols, c.Rows, c.About)
+		}
+	case a[0] == "show" && len(a) == 2:
+		c, ok := lookup(a[1])
+		if !ok {
+			return 2
+		}
+		// Size the window to the case (kitty honours this), draw, and park
+		// the cursor below so a screenshot shows only the pattern.
+		fmt.Fprintf(stdout, "\x1b[8;%d;%dt%s\x1b[%d;1H", c.Rows+1, c.Cols, c.Stream(), c.Rows+1)
+		if f, ok := stdout.(*os.File); ok {
+			f.Sync()
+		}
+		io.ReadAtLeast(stdin, make([]byte, 1), 1) // wait for Enter
+	case a[0] == "render" && len(a) == 3:
+		c, ok := lookup(a[1])
+		if !ok {
+			return 2
+		}
+		if err := render(c, a[2]); err != nil {
+			fmt.Fprintln(stderr, "agentterm:", err)
+			return 1
+		}
+	case a[0] == "render-all" && len(a) == 2:
+		for _, c := range conformance.Cases() {
+			path := filepath.Join(a[1], c.Name+".png")
+			if err := render(c, path); err != nil {
+				fmt.Fprintln(stderr, "agentterm:", err)
+				return 1
+			}
+			fmt.Fprintln(stdout, path)
+		}
+	default:
+		fmt.Fprintln(stderr, "usage: agentterm conformance [--cell WxH] list | show NAME | render NAME PNG | render-all DIR")
+		return 2
+	}
+	return 0
 }
