@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>agentterm live view</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #111; color: #ccc; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+  header { padding: 8px 12px; background: #1b1b1b; border-bottom: 1px solid #333; display: flex; gap: 12px; align-items: center; }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: #555; flex: none; }
+  #dot.live { background: #3c3; }
+  #dot.ended { background: #c93; }
+  main { padding: 12px; }
+  img { max-width: 100%; image-rendering: pixelated; border: 1px solid #333; display: block; }
+  #fit { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span id="dot"></span><span id="head">connecting…</span>
+  <label id="fit"><input type="checkbox" id="fitbox" checked> fit</label>
+</header>
+<main><img id="screen" alt="terminal screen"></main>
+<script>
+const img = document.getElementById('screen');
+const head = document.getElementById('head');
+const dot = document.getElementById('dot');
+document.getElementById('fitbox').onchange = e => img.style.maxWidth = e.target.checked ? '100%' : 'none';
+let version = '';
+async function loop() {
+  for (;;) {
+    try {
+      const r = await fetch('state?since=' + encodeURIComponent(version), {cache: 'no-store'});
+      const s = await r.json();
+      head.textContent = s.header;
+      dot.className = s.running ? 'live' : (s.version === 'none' ? '' : 'ended');
+      if (s.version !== version) {
+        version = s.version;
+        if (s.version !== 'none') img.src = 'screen.png?v=' + encodeURIComponent(version);
+      }
+    } catch (e) {
+      head.textContent = 'disconnected; retrying';
+      dot.className = '';
+      await new Promise(ok => setTimeout(ok, 1000));
+    }
+  }
+}
+loop();
+</script>
+</body>
+</html>
