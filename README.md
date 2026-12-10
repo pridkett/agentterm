@@ -111,6 +111,10 @@ agentterm replay --every 0.5 --out frames session.cast
 | `ansi` | xterm-256color | none |
 | `plain` | xterm | none, and no truecolor |
 
+`--reply-delay 300ms` (or `reply_delay_ms` on `start`) holds back every answer
+to the program's queries: cursor reports, device attributes and Kitty
+replies. It acts like a slow or distant terminal, to test probe timeouts.
+
 Some programs turn graphics on only when told to, not by probing. The door
 games, for example, need `RENEGADE_KITTY_GRAPHICS=1` or a Renegade launch
 context.

@@ -88,6 +88,7 @@ type common struct {
 	sshCommand  string
 	knownHosts  string
 	record      string
+	replyDelay  time.Duration
 }
 
 func newFlags(name string, stderr io.Writer) *common {
@@ -109,6 +110,7 @@ func newFlags(name string, stderr io.Writer) *common {
 	c.fs.StringVar(&c.sshPassEnv, "ssh-password-env", "", "name of an environment variable holding the SSH password")
 	c.fs.StringVar(&c.sshCommand, "ssh-command", "", "remote command instead of a shell")
 	c.fs.StringVar(&c.knownHosts, "known-hosts", "", "known_hosts file (default ~/.ssh/known_hosts)")
+	c.fs.DurationVar(&c.replyDelay, "reply-delay", 0, "answer the program's terminal queries this late (e.g. 300ms), like a remote terminal")
 	c.fs.StringVar(&c.record, "record", "", "record each start as an asciicast v2 file (FILE, FILE-2, ...)")
 	if name == "mcp" {
 		c.fs.BoolVar(&c.open, "open", false, "let the start tool run any command")
@@ -126,7 +128,7 @@ func (c *common) options(argv []string) (term.Options, error) {
 		return term.Options{}, fmt.Errorf("--cell wants WxH, like 10x20")
 	}
 	o := term.Options{Argv: argv, Dir: c.dir, Env: c.env, Cols: c.cols, Rows: c.rows,
-		CellSize: image.Pt(w, h), Profile: term.Profile(c.profile)}
+		CellSize: image.Pt(w, h), Profile: term.Profile(c.profile), ReplyDelay: c.replyDelay}
 	if c.fonts != "" {
 		f, err := render.LoadFonts(filepath.Join(c.fonts, "regular.ttf"), filepath.Join(c.fonts, "bold.ttf"),
 			filepath.Join(c.fonts, "italic.ttf"), filepath.Join(c.fonts, "bolditalic.ttf"))

@@ -77,6 +77,10 @@ type Config struct {
 	// the emulator sees it (for recording and replay). It is called from
 	// the reader goroutine and should not block.
 	Output io.Writer
+	// ReplyDelay holds back the emulator's answers (cursor reports, device
+	// attributes, Kitty graphics replies) by this long, as a slow or remote
+	// terminal would, to test a program's probe timeouts.
+	ReplyDelay time.Duration
 }
 
 func (c *Config) defaults() {
@@ -107,8 +111,9 @@ const drainGrace = time.Second
 // Session is a running program and its emulated screen. Its methods are
 // safe for concurrent use.
 type Session struct {
-	tr  Transport
-	out io.Writer
+	tr         Transport
+	out        io.Writer
+	replyDelay time.Duration
 
 	mu        sync.Mutex
 	term      *vt.Terminal
@@ -144,6 +149,7 @@ func Attach(t Transport, cfg Config) (*Session, error) {
 	s := &Session{
 		tr:         t,
 		out:        cfg.Output,
+		replyDelay: cfg.ReplyDelay,
 		changed:    make(chan struct{}),
 		started:    now,
 		replyWake:  make(chan struct{}, 1),
@@ -235,6 +241,16 @@ func (s *Session) writeReplies() {
 		case <-s.stop:
 			return
 		case <-s.replyWake:
+		}
+		if d := s.replyDelay; d > 0 {
+			// Answer as a slow or distant terminal would.
+			t := time.NewTimer(d)
+			select {
+			case <-s.stop:
+				t.Stop()
+				return
+			case <-t.C:
+			}
 		}
 		s.replyMu.Lock()
 		p := s.replies
