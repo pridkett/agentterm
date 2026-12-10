@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -206,6 +207,18 @@ func TestLockedAndOpenServers(t *testing.T) {
 		t.Fatalf("locked server ran another command: %s", text)
 	}
 	open := connect(t, Options{Open: true})
+	if text, _, isErr := call(t, cs, "start", map[string]any{"dir": t.TempDir()}); !isErr || !strings.Contains(text, "fixed directory") {
+		t.Fatalf("locked server changed directory: %s", text)
+	}
+	dir := t.TempDir()
+	text, _, isErr = call(t, open, "start", map[string]any{"command": []string{"pwd"}, "dir": dir})
+	if isErr {
+		t.Fatal(text)
+	}
+	text, _, _ = call(t, open, "wait_for", map[string]any{"exit": true})
+	if real, _ := filepath.EvalSymlinks(dir); !strings.Contains(text, filepath.Base(real)) {
+		t.Fatalf("dir not used: %s", text)
+	}
 	text, _, isErr = call(t, open, "start", map[string]any{"command": []string{"echo", "hello there"}})
 	if isErr {
 		t.Fatal(text)

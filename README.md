@@ -35,7 +35,7 @@ The MCP tools:
 
 | tool | does |
 |---|---|
-| `start` | fresh terminal (size, cell px, profile, env), optional `wait_for` text |
+| `start` | fresh terminal (size, cell px, profile, env; `command` and `dir` on `--open` servers), optional `wait_for` text |
 | `keys` / `type` | send input, then return the screen once output is quiet |
 | `mouse` | click, press, release, drag, move or scroll at a cell (cells are numbered from 1) |
 | `resize` | change the window's cells and/or the cell size in pixels |
