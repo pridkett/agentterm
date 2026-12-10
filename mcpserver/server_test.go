@@ -216,7 +216,9 @@ func TestLockedAndOpenServers(t *testing.T) {
 		t.Fatal(text)
 	}
 	text, _, _ = call(t, open, "wait_for", map[string]any{"exit": true})
-	if real, _ := filepath.EvalSymlinks(dir); !strings.Contains(text, filepath.Base(real)) {
+	// The path is wider than the 40-column screen, so it wraps: join the
+	// lines before looking for the directory's name.
+	if real, _ := filepath.EvalSymlinks(dir); !strings.Contains(strings.ReplaceAll(text, "\n", ""), filepath.Base(real)) {
 		t.Fatalf("dir not used: %s", text)
 	}
 	text, _, isErr = call(t, open, "start", map[string]any{"command": []string{"echo", "hello there"}})
