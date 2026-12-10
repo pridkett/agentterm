@@ -9,7 +9,7 @@ require (
 	github.com/charmbracelet/x/vt v0.1.2
 	github.com/creack/pty v1.1.24
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/pridkett/bbs-common v0.5.0
+	github.com/pridkett/bbs-common v0.7.1-0.20261210230112-86572476c48d
 	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
