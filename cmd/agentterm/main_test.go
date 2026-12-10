@@ -37,3 +37,31 @@ func TestUsageErrors(t *testing.T) {
 		t.Fatalf("keys: %s", out.String())
 	}
 }
+
+func TestRecordAndReplay(t *testing.T) {
+	dir := t.TempDir()
+	cast := dir + "/s.cast"
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--record", cast, "--cols", "20", "--rows", "4", "--profile", "plain", "--",
+		"/bin/sh", "-c", "printf 'one'; read x; printf '\\033[2J\\033[Htwo %s' \"$x\"; read y"},
+		strings.NewReader("wait one\nline zz\nwait two\nresize 30 5\nsettle\n"), &out, &errb)
+	if code != 0 {
+		t.Fatalf("record: %d %s", code, errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	shot := dir + "/end.png"
+	if code := run([]string{"replay", "--shot", shot, cast}, nil, &out, &errb); code != 0 {
+		t.Fatalf("replay: %d %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "30x5\ntwo zz") {
+		t.Fatalf("replay end: %q", out.String())
+	}
+	out.Reset()
+	if code := run([]string{"replay", "--at", "0", "--quiet", "--every", "0.05", "--out", dir, cast}, nil, &out, &errb); code != 0 {
+		t.Fatalf("frames: %s", errb.String())
+	}
+	if !strings.Contains(errb.String(), "frame-0000.png") {
+		t.Fatalf("frames: %s", errb.String())
+	}
+}

@@ -6,6 +6,8 @@
 //	                                              play a script (stdin by default)
 //	agentterm mcp|run --ssh USER@HOST[:PORT] [flags]
 //	                                              connect to a host (a BBS) instead
+//	agentterm replay [--at SECONDS] [--shot FILE] CAST
+//	                                              replay a --record cast
 //	agentterm keys                                list key names
 //
 // Flags: --cols, --rows, --cell WxH, --profile kitty|kitty-silent|ansi|plain,
@@ -29,6 +31,7 @@ import (
 
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/mcpserver"
+	"github.com/pridkett/agentterm/record"
 	"github.com/pridkett/agentterm/render"
 	"github.com/pridkett/agentterm/script"
 	"github.com/pridkett/agentterm/sshconn"
@@ -50,6 +53,8 @@ usage:
                                                   play a script (stdin by default) and exit
   agentterm mcp|run --ssh USER@HOST[:PORT] [flags]
                                                   drive a remote host (a BBS) over SSH instead
+  agentterm replay [--at SECONDS] [--shot FILE] [--every SECONDS --out DIR] CAST
+                                                  replay a --record cast: screen text and PNGs
   agentterm keys                                  list key names for keys tools and scripts
 
 flags:
@@ -82,6 +87,7 @@ type common struct {
 	sshPassEnv  string
 	sshCommand  string
 	knownHosts  string
+	record      string
 }
 
 func newFlags(name string, stderr io.Writer) *common {
@@ -103,6 +109,7 @@ func newFlags(name string, stderr io.Writer) *common {
 	c.fs.StringVar(&c.sshPassEnv, "ssh-password-env", "", "name of an environment variable holding the SSH password")
 	c.fs.StringVar(&c.sshCommand, "ssh-command", "", "remote command instead of a shell")
 	c.fs.StringVar(&c.knownHosts, "known-hosts", "", "known_hosts file (default ~/.ssh/known_hosts)")
+	c.fs.StringVar(&c.record, "record", "", "record each start as an asciicast v2 file (FILE, FILE-2, ...)")
 	if name == "mcp" {
 		c.fs.BoolVar(&c.open, "open", false, "let the start tool run any command")
 	}
@@ -145,9 +152,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, input.KeyHelp)
 		fmt.Fprintln(stdout, strings.Join(input.KeyNames(), " "))
 		return 0
+	case "replay":
+		return replay(args[1:], stdout, stderr)
 	case "mcp", "run":
 	default:
-		fmt.Fprintf(stderr, "agentterm: unknown command %q (mcp, run or keys)\n", args[0])
+		fmt.Fprintf(stderr, "agentterm: unknown command %q (mcp, run, replay or keys)\n", args[0])
 		return 2
 	}
 	c := newFlags(args[0], stderr)
@@ -175,6 +184,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		o.Argv = []string{"ssh", c.ssh}
+	}
+	if c.record != "" {
+		starter = recording(starter, c.record, c.profile)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -247,6 +259,125 @@ func runScript(ctx context.Context, c *common, o term.Options, starter func(term
 	if err := r.Run(ctx, src); err != nil {
 		fmt.Fprintln(stderr, "agentterm:", err)
 		return 1
+	}
+	return 0
+}
+
+// recording wraps a starter so each start writes its own cast: path for the
+// first, then path-2, path-3, ... before the extension.
+func recording(start func(term.Options) (*term.Terminal, error), path, profile string) func(term.Options) (*term.Terminal, error) {
+	n := 0
+	return func(o term.Options) (*term.Terminal, error) {
+		n++
+		name := path
+		if n > 1 {
+			ext := filepath.Ext(path)
+			name = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(path, ext), n, ext)
+		}
+		f, err := os.Create(name)
+		if err != nil {
+			return nil, err
+		}
+		p := string(o.Profile)
+		if p == "" {
+			p = profile
+		}
+		rec, err := record.New(f, record.Header{Width: o.Cols, Height: o.Rows, Command: strings.Join(o.Argv, " "),
+			Env:       map[string]string{"TERM": term.Profile(p).Term()},
+			AgentTerm: &record.Extra{CellWidth: o.CellSize.X, CellHeight: o.CellSize.Y, Profile: p}})
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		o.Output, o.Recorder = rec, rec
+		t, err := start(o)
+		if err != nil {
+			rec.Close()
+			return nil, err
+		}
+		go func() { <-t.Done(); rec.Close() }()
+		return t, nil
+	}
+}
+
+func replay(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	at := fs.Float64("at", -1, "seconds into the cast (default: the end)")
+	shot := fs.String("shot", "", "save a PNG of the screen at --at")
+	every := fs.Float64("every", 0, "save a PNG every SECONDS into --out")
+	out := fs.String("out", ".", "directory for --every PNGs")
+	quiet := fs.Bool("quiet", false, "do not print the screen text")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "agentterm replay: name one cast file")
+		return 2
+	}
+	f, err := os.Open(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintln(stderr, "agentterm:", err)
+		return 1
+	}
+	h, events, err := record.Read(f)
+	f.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "agentterm:", err)
+		return 1
+	}
+	p, err := record.NewPlayer(h, events, term.Options{})
+	if err != nil {
+		fmt.Fprintln(stderr, "agentterm:", err)
+		return 1
+	}
+	defer p.Close()
+	end := 0.0
+	if len(events) > 0 {
+		end = events[len(events)-1].Time
+	}
+	if *at < 0 {
+		*at = end
+	}
+	save := func(path string) error {
+		s, err := p.T.Snapshot(term.SnapshotOptions{Image: true})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, s.PNG, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "saved %s at %.3fs\n", path, p.Time())
+		return nil
+	}
+	if *every > 0 {
+		for i, t := 0, 0.0; t <= *at+*every/2; i, t = i+1, t+*every {
+			if err := p.Until(t); err != nil {
+				fmt.Fprintln(stderr, "agentterm:", err)
+				return 1
+			}
+			if err := save(filepath.Join(*out, fmt.Sprintf("frame-%04d.png", i))); err != nil {
+				fmt.Fprintln(stderr, "agentterm:", err)
+				return 1
+			}
+		}
+	}
+	if err := p.Until(*at); err != nil {
+		fmt.Fprintln(stderr, "agentterm:", err)
+		return 1
+	}
+	if *shot != "" {
+		if err := save(*shot); err != nil {
+			fmt.Fprintln(stderr, "agentterm:", err)
+			return 1
+		}
+	}
+	if !*quiet {
+		s, _ := p.T.Snapshot(term.SnapshotOptions{})
+		fmt.Fprintf(stdout, "%.3fs of %.3fs, %dx%d\n%s\n", p.Time(), end, s.Cols, s.Rows, s.Text)
+		for _, m := range record.Markers(events) {
+			fmt.Fprintf(stdout, "marker %.3fs: %s\n", m.Time, m.Data)
+		}
 	}
 	return 0
 }
