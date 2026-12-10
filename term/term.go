@@ -214,8 +214,16 @@ type Cond struct {
 	Images int
 }
 
-// Wait blocks until a condition is met or ctx ends.
+// Wait blocks until a condition is met or ctx ends. Screen text has no
+// trailing spaces, so they are trimmed from Text and Gone: a prompt such as
+// "> " matches.
 func (t *Terminal) Wait(ctx context.Context, c Cond) (session.Result, error) {
+	if trimmed := strings.TrimRight(c.Text, " "); trimmed != "" {
+		c.Text = trimmed
+	}
+	if trimmed := strings.TrimRight(c.Gone, " "); trimmed != "" {
+		c.Gone = trimmed
+	}
 	if c.Images > 0 {
 		t.mu.Lock()
 		target := t.placed + c.Images
