@@ -210,6 +210,13 @@ type shotIn struct {
 	Cursor bool    `json:"cursor,omitempty" jsonschema:"draw the cursor"`
 }
 
+type inspectIn struct {
+	Col  int `json:"col,omitempty" jsonschema:"first column, from 1 (default 1)"`
+	Row  int `json:"row,omitempty" jsonschema:"first row, from 1 (default 1)"`
+	Cols int `json:"cols,omitempty" jsonschema:"columns (default: to the right edge)"`
+	Rows int `json:"rows,omitempty" jsonschema:"rows (default: to the bottom)"`
+}
+
 type logIn struct {
 	Last int `json:"last,omitempty" jsonschema:"only the most recent N commands (default 50)"`
 }
@@ -262,6 +269,7 @@ func (s *Server) register() {
 			}
 			return s.result(t, term.SnapshotOptions{}, true)
 		})
+	addTool(s, "inspect", "Report the exact colors and attributes of a region as runs of same-styled text (palette index or #rrggbb, plus the color drawn), and which images cover it. Use it to check styling that a screenshot only suggests.", true, s.inspect)
 	addTool(s, "graphics_log", "List the Kitty graphics commands the program sent and how each was answered, newest last.", true, s.graphicsLog)
 	addTool(s, "stop", "Hang up the program and report how it ended.", false,
 		func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
@@ -573,4 +581,48 @@ func waitErr(err error) error {
 		return fmt.Errorf("%s after %v; the screen shows:\n%s", why, we.Waited.Round(time.Millisecond), we.Text)
 	}
 	return err
+}
+
+func (s *Server) inspect(ctx context.Context, in inspectIn) (*mcp.CallToolResult, error) {
+	t, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	snap, err := t.Snapshot(term.SnapshotOptions{})
+	if err != nil {
+		return nil, err
+	}
+	x, y := max(in.Col, 1)-1, max(in.Row, 1)-1
+	w, h := in.Cols, in.Rows
+	if w <= 0 {
+		w = snap.Cols - x
+	}
+	if h <= 0 {
+		h = snap.Rows - y
+	}
+	ins, err := t.Inspect(image.Rect(x, y, x+w, y+h))
+	if err != nil {
+		return nil, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d styled runs in columns %d-%d, rows %d-%d (blank default cells omitted)\n", len(ins.Runs), x+1, x+w, y+1, y+h)
+	for _, r := range ins.Runs {
+		fmt.Fprintf(&b, "row %d col %d-%d fg=%s", r.Row+1, r.Col+1, r.Col+r.Cols, r.Fg)
+		if r.Fg != r.FgRGB {
+			fmt.Fprintf(&b, "(%s)", r.FgRGB)
+		}
+		fmt.Fprintf(&b, " bg=%s", r.Bg)
+		if r.Bg != r.BgRGB {
+			fmt.Fprintf(&b, "(%s)", r.BgRGB)
+		}
+		if r.Attrs != "" {
+			b.WriteString(" " + r.Attrs)
+		}
+		fmt.Fprintf(&b, " %q\n", r.Text)
+	}
+	for _, im := range ins.Images {
+		fmt.Fprintf(&b, "image #%d covers col %d-%d, row %d-%d (%dx%d px drawn, z=%d)\n",
+			im.ID, im.Col+1, im.Col+im.Cols, im.Row+1, im.Row+im.Rows, im.Width, im.Height, im.Z)
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: b.String()}}}, nil
 }

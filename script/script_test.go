@@ -109,6 +109,7 @@ resize 40 8
 cell 8 16
 settle
 log
+inspect 1 1 4 1
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +118,7 @@ log
 	if s.Cols != 40 || s.Rows != 8 || s.CellWidth != 8 {
 		t.Fatalf("size %dx%d cell %d", s.Cols, s.Rows, s.CellWidth)
 	}
-	if !strings.Contains(out.String(), "0 graphics commands") {
+	if !strings.Contains(out.String(), "0 graphics commands") || !strings.Contains(out.String(), `row 1 col 1-4 fg=default(#d0d0d0) bg=default(#000000)  "MENU"`) {
 		t.Fatalf("log: %s", out.String())
 	}
 }

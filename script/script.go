@@ -24,6 +24,7 @@
 //	screen                    # print the screen text
 //	shot out.png [c r w h]    # save a PNG, optionally cropped to cells
 //	log                       # print the Kitty graphics log
+//	inspect [c r w h]         # print colors and attributes as styled runs
 package script
 
 import (
@@ -262,6 +263,29 @@ func (r *Runner) step(ctx context.Context, line string) error {
 			return err
 		}
 		fmt.Fprintf(r.Out, "saved %s (%dx%d)\n", path, s.ImageWidth, s.ImageHeight)
+	case "inspect":
+		var rect image.Rectangle
+		if len(fields) == 4 {
+			var v [4]int
+			for i := range v {
+				n, err := strconv.Atoi(fields[i])
+				if err != nil {
+					return fmt.Errorf("inspect: %v", err)
+				}
+				v[i] = n
+			}
+			rect = image.Rect(v[0]-1, v[1]-1, v[0]-1+v[2], v[1]-1+v[3])
+		} else if len(fields) != 0 {
+			return fmt.Errorf("inspect takes nothing or col row cols rows")
+		}
+		in, err := r.T.Inspect(rect)
+		if err != nil {
+			return err
+		}
+		for _, run := range in.Runs {
+			fmt.Fprintf(r.Out, "row %d col %d-%d fg=%s(%s) bg=%s(%s) %s %q\n", run.Row+1, run.Col+1, run.Col+run.Cols,
+				run.Fg, run.FgRGB, run.Bg, run.BgRGB, run.Attrs, run.Text)
+		}
 	case "log":
 		events, errs := r.T.Graphics()
 		fmt.Fprintf(r.Out, "%d graphics commands, %d errors\n", len(events), errs)
