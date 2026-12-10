@@ -10,6 +10,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pridkett/bbs-common v0.5.0
+	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0

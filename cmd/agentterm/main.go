@@ -4,6 +4,8 @@
 //	agentterm mcp --open [flags]                  MCP server that runs any command
 //	agentterm run [flags] [--script FILE] -- PROGRAM [ARGS...]
 //	                                              play a script (stdin by default)
+//	agentterm mcp|run --ssh USER@HOST[:PORT] [flags]
+//	                                              connect to a host (a BBS) instead
 //	agentterm keys                                list key names
 //
 // Flags: --cols, --rows, --cell WxH, --profile kitty|kitty-silent|ansi|plain,
@@ -29,6 +31,7 @@ import (
 	"github.com/pridkett/agentterm/mcpserver"
 	"github.com/pridkett/agentterm/render"
 	"github.com/pridkett/agentterm/script"
+	"github.com/pridkett/agentterm/sshconn"
 	"github.com/pridkett/agentterm/term"
 )
 
@@ -45,6 +48,8 @@ usage:
   agentterm mcp --open [flags]                    MCP server whose start tool runs any command
   agentterm run [flags] [--script FILE] -- PROGRAM [ARGS...]
                                                   play a script (stdin by default) and exit
+  agentterm mcp|run --ssh USER@HOST[:PORT] [flags]
+                                                  drive a remote host (a BBS) over SSH instead
   agentterm keys                                  list key names for keys tools and scripts
 
 flags:
@@ -69,6 +74,14 @@ type common struct {
 	open     bool
 	script   string
 	shotsDir string
+
+	ssh         string
+	sshInsecure bool
+	sshKeys     stringList
+	sshAgent    bool
+	sshPassEnv  string
+	sshCommand  string
+	knownHosts  string
 }
 
 func newFlags(name string, stderr io.Writer) *common {
@@ -83,6 +96,13 @@ func newFlags(name string, stderr io.Writer) *common {
 	c.fs.StringVar(&c.fonts, "font", "", "directory with regular.ttf, bold.ttf, italic.ttf, bolditalic.ttf")
 	c.fs.DurationVar(&c.settle, "settle", 150*time.Millisecond, "quiet time before input tools read the screen")
 	c.fs.DurationVar(&c.timeout, "timeout", 10*time.Second, "default wait timeout (run)")
+	c.fs.StringVar(&c.ssh, "ssh", "", "connect to USER@HOST[:PORT] over SSH instead of running a program")
+	c.fs.BoolVar(&c.sshInsecure, "ssh-insecure", false, "accept any SSH host key (local test hosts)")
+	c.fs.Var(&c.sshKeys, "ssh-key", "SSH private key file (repeatable)")
+	c.fs.BoolVar(&c.sshAgent, "ssh-agent", false, "offer keys from $SSH_AUTH_SOCK")
+	c.fs.StringVar(&c.sshPassEnv, "ssh-password-env", "", "name of an environment variable holding the SSH password")
+	c.fs.StringVar(&c.sshCommand, "ssh-command", "", "remote command instead of a shell")
+	c.fs.StringVar(&c.knownHosts, "known-hosts", "", "known_hosts file (default ~/.ssh/known_hosts)")
 	if name == "mcp" {
 		c.fs.BoolVar(&c.open, "open", false, "let the start tool run any command")
 	}
@@ -135,7 +155,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	argv := c.fs.Args()
-	if len(argv) == 0 && !c.open {
+	if c.ssh != "" && (len(argv) > 0 || c.open) {
+		fmt.Fprintf(stderr, "agentterm %s: --ssh connects to a host; do not also name a program or --open\n", args[0])
+		return 2
+	}
+	if len(argv) == 0 && !c.open && c.ssh == "" {
 		fmt.Fprintf(stderr, "agentterm %s: name the program after --, e.g. agentterm %s -- lord door\n", args[0], args[0])
 		return 2
 	}
@@ -144,20 +168,62 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agentterm:", err)
 		return 2
 	}
+	starter := term.Start
+	if c.ssh != "" {
+		if starter, err = c.sshStarter(); err != nil {
+			fmt.Fprintln(stderr, "agentterm:", err)
+			return 2
+		}
+		o.Argv = []string{"ssh", c.ssh}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if args[0] == "mcp" {
-		srv := mcpserver.New(mcpserver.Options{Defaults: o, Open: c.open, Settle: c.settle, Version: version})
+		srv := mcpserver.New(mcpserver.Options{Defaults: o, Open: c.open, Settle: c.settle, Version: version, Starter: starter})
 		if err := srv.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintln(stderr, "agentterm:", err)
 			return 1
 		}
 		return 0
 	}
-	return runScript(ctx, c, o, stdin, stdout, stderr)
+	return runScript(ctx, c, o, starter, stdin, stdout, stderr)
 }
 
-func runScript(ctx context.Context, c *common, o term.Options, stdin io.Reader, stdout, stderr io.Writer) int {
+// sshStarter returns a starter that dials a fresh SSH connection for each
+// start, sized and labelled for the terminal's options.
+func (c *common) sshStarter() (func(term.Options) (*term.Terminal, error), error) {
+	user, addr, err := sshconn.ParseTarget(c.ssh)
+	if err != nil {
+		return nil, err
+	}
+	cfg := sshconn.Config{Addr: addr, User: user, KeyFiles: c.sshKeys, Agent: c.sshAgent,
+		Insecure: c.sshInsecure, KnownHosts: c.knownHosts, Command: c.sshCommand}
+	if c.sshPassEnv != "" {
+		if cfg.Password = os.Getenv(c.sshPassEnv); cfg.Password == "" {
+			return nil, fmt.Errorf("--ssh-password-env: $%s is empty", c.sshPassEnv)
+		}
+	}
+	return func(o term.Options) (*term.Terminal, error) {
+		if err := o.Profile.Valid(); err != nil {
+			return nil, err
+		}
+		d := cfg
+		d.Term, d.Cols, d.Rows, d.CellSize = o.Profile.Term(), o.Cols, o.Rows, o.CellSize
+		d.Env = append(o.Profile.Env(), o.Env...)
+		conn, err := sshconn.Dial(d)
+		if err != nil {
+			return nil, err
+		}
+		o.Transport = conn
+		t, err := term.Start(o)
+		if err != nil {
+			conn.Close()
+		}
+		return t, err
+	}, nil
+}
+
+func runScript(ctx context.Context, c *common, o term.Options, starter func(term.Options) (*term.Terminal, error), stdin io.Reader, stdout, stderr io.Writer) int {
 	src, dir := stdin, c.shotsDir
 	if c.script != "-" {
 		f, err := os.Open(c.script)
@@ -171,7 +237,7 @@ func runScript(ctx context.Context, c *common, o term.Options, stdin io.Reader, 
 			dir = filepath.Dir(c.script)
 		}
 	}
-	t, err := term.Start(o)
+	t, err := starter(o)
 	if err != nil {
 		fmt.Fprintln(stderr, "agentterm:", err)
 		return 1
