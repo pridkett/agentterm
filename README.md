@@ -1,11 +1,99 @@
 # agentterm
 
-A headless terminal built for agents. It runs one terminal program, lets an
-agent send keys and mouse events, resize the window, and take PNG snapshots
-that include Kitty graphics, all over MCP. No GUI terminal, browser or screen
-recording permission is needed.
+A headless terminal built for agents. It runs one terminal program and lets an
+agent:
+- send keys, text and mouse events
+- resize the window or change the cell size
+- wait for the screen
+- take PNG screenshots that include Kitty graphics
 
-Status: under construction. Progress is tracked in the issues.
+It works over MCP or from a script. No GUI terminal, browser or
+screen-recording permission is needed.
+
+It was built to develop the BBS door games in `pridkett/doorgames-*`. Nothing
+in it is specific to them: it works with any program that runs in a terminal.
+
+## Install
+
+```sh
+go install github.com/pridkett/agentterm/cmd/agentterm@latest
+```
+
+## Use it from an agent (MCP)
+
+Lock a server to one program. The agent can start, restart and drive that
+program, but nothing else:
+
+```sh
+claude mcp add lord -- agentterm mcp --cols 80 --rows 25 \
+  --env RENEGADE_KITTY_GRAPHICS=1 -- lord -d ~/lord-world -a Tester
+```
+
+Or let the agent choose the command with `agentterm mcp --open`.
+
+The MCP tools:
+
+| tool | does |
+|---|---|
+| `start` | fresh terminal (size, cell px, profile, env), optional `wait_for` text |
+| `keys` / `type` | send input, then return the screen once output is quiet |
+| `mouse` | click, press, release, drag, move or scroll at a cell (cells are numbered from 1) |
+| `resize` | change the window's cells and/or the cell size in pixels |
+| `wait_for` | wait for text, a regex, text gone, quiet, N new images, or exit |
+| `screenshot` | PNG with Kitty images; crop to cells or scale; JSON state |
+| `screen` | text and state without a picture |
+| `graphics_log` | every Kitty graphics command and how it was answered |
+| `stop` | hang up and report the exit |
+
+## Use it from a script
+
+```sh
+agentterm run --env RENEGADE_KITTY_GRAPHICS=1 --script play.txt -- lord -a Tester
+```
+
+```text
+timeout 15s
+wait-quiet 800ms
+shot title.png
+keys enter
+wait Enter realm
+line some text
+click 10 3
+resize 100 30
+cell 8 16
+expect Day 0
+log
+```
+
+See `go doc github.com/pridkett/agentterm/script` for every command, and run
+`agentterm keys` for the key names.
+
+## Profiles
+
+| profile | TERM | graphics |
+|---|---|---|
+| `kitty` (default) | xterm-kitty | answered and drawn |
+| `kitty-silent` | xterm-kitty | never answered; tests a probe that times out |
+| `ansi` | xterm-256color | none |
+| `plain` | xterm | none, and no truecolor |
+
+Some programs turn graphics on only when told to, not by probing. The door
+games, for example, need `RENEGADE_KITTY_GRAPHICS=1` or a Renegade launch
+context.
+
+## What is supported
+
+- **Emulator:** xterm/VT text, colors, scroll regions, the alt screen, modes,
+  and the replies programs ask for: DA, DSR, window and cell size in pixels,
+  and DECRQM.
+- **Kitty graphics:** transmit, display, put, delete and query; PNG and raw
+  RGB/RGBA data; zlib; chunked and file transfers. Placements can have an id,
+  z-index, source rectangle, cell size and pixel offset. Images scroll with
+  the text.
+  - Not supported: animation, Unicode placeholders and shared memory. These
+    are answered with an error, so a program's use of them is visible.
+- **Rendering:** embedded Go Mono, with box-drawing and block characters
+  drawn from geometry so BBS art joins without gaps.
 
 ## Layout
 
@@ -15,6 +103,8 @@ Status: under construction. Progress is tracked in the issues.
 | `kitty` | Kitty graphics protocol: image store, placements, replies |
 | `render` | Composes the screen and images into a PNG |
 | `input` | Encodes keys, text and mouse events for the program's modes |
-| `session` | Runs a program (PTY) or connects to a host (SSH) and ties it together |
+| `session` | Runs a program in a PTY (or attaches a transport) with wait conditions |
+| `term` | Ties session, graphics and renderer into one terminal |
 | `mcpserver` | The MCP tools agents use |
+| `script` | The script player behind `agentterm run` |
 | `cmd/agentterm` | The command-line tool |
