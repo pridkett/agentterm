@@ -509,3 +509,21 @@ func BenchmarkRender100x30(b *testing.B) {
 		Render(s, nil, Options{Cursor: true})
 	}
 }
+
+// Kitty draws images below -1,073,741,824 under cells that set a background
+// color, but still over cells left on the default background; above that
+// threshold a negative z-index covers cell backgrounds.
+func TestBelowBackgroundImages(t *testing.T) {
+	s := snap(3, 1, "\x1b[41m \x1b[0m \x1b[7m \x1b[0m")
+	images := func(z int32) []Image {
+		return []Image{{Img: solid(3*cw, ch, blue), Z: z}}
+	}
+	below := Render(s, images(BelowBackground-1), Options{})
+	if !all(below, cellRect(0, 0), red) || !all(below, cellRect(1, 0), blue) || all(below, cellRect(2, 0), blue) {
+		t.Error("a below-background image should show only through default-background cells")
+	}
+	at := Render(s, images(BelowBackground), Options{})
+	if !all(at, cellRect(0, 0), blue) || !all(at, cellRect(2, 0), blue) {
+		t.Error("an image at the threshold should cover cell backgrounds")
+	}
+}

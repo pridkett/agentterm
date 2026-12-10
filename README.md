@@ -143,6 +143,13 @@ context.
   RGB/RGBA data; zlib; chunked and file transfers. Placements can have an id,
   z-index, source rectangle, cell size and pixel offset. Images scroll with
   the text.
+  - Images follow kitty's and Ghostty's storage rules, which xterm.js does not:
+    each screen (main and alternate) has its own images, and a full clear
+    (ED 2 or ED 3) frees every image left without a placement, including one
+    uploaded but not yet placed. Upload, clear, then place fails with ENOENT
+    here, as in those terminals; erasing with ED 0 keeps images.
+  - A z-index below -1,073,741,824 draws under cells that set a background
+    color; other negative values draw over cell backgrounds and under text.
   - Not supported: animation, Unicode placeholders and shared memory. These
     are answered with an error, so a program's use of them is visible.
 - **Rendering:** embedded Go Mono, with box-drawing and block characters
