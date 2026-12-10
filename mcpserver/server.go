@@ -145,6 +145,7 @@ func addTool[In any](s *Server, name, desc string, readOnly bool, fn func(contex
 
 type startIn struct {
 	Command    []string `json:"command,omitempty" jsonschema:"program and arguments to run (open servers only)"`
+	Dir        string   `json:"dir,omitempty" jsonschema:"working directory for the program (open servers only; default the server's)"`
 	Cols       int      `json:"cols,omitempty" jsonschema:"columns (default from the server)"`
 	Rows       int      `json:"rows,omitempty" jsonschema:"rows"`
 	CellWidth  int      `json:"cell_width,omitempty" jsonschema:"cell width in pixels; programs use it to size images"`
@@ -303,6 +304,12 @@ func (s *Server) start(ctx context.Context, in startIn) (*mcp.CallToolResult, er
 			return nil, fmt.Errorf("this server only runs %q; omit command", strings.Join(o.Argv, " "))
 		}
 		o.Argv = in.Command
+	}
+	if in.Dir != "" {
+		if !s.opts.Open {
+			return nil, errors.New("this server runs in a fixed directory; omit dir")
+		}
+		o.Dir = in.Dir
 	}
 	if len(o.Argv) == 0 && o.Transport == nil {
 		return nil, errors.New("command is required")
