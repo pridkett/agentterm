@@ -45,6 +45,27 @@ The MCP tools:
 | `graphics_log` | every Kitty graphics command and how it was answered |
 | `stop` | hang up and report the exit |
 
+## Connect to a BBS (SSH)
+
+Instead of running a program, agentterm can dial a host. It asks for a PTY
+with the window's pixel size and sends `COLORTERM`. It also passes on window
+changes, so a BBS sees what a person's kitty would send:
+
+```sh
+claude mcp add bbs -- agentterm mcp --ssh bbs@127.0.0.1:62395 --ssh-insecure
+agentterm run --ssh bbs@127.0.0.1:62395 --ssh-insecure --script login.txt
+```
+
+Authentication:
+- `none` by default, which suits BBSes that log in on-screen.
+- `--ssh-key FILE` and `--ssh-agent` offer keys.
+- `--ssh-password-env VAR` reads a password from an environment variable,
+  never from the command line.
+
+Host keys are checked against `~/.ssh/known_hosts` (or `--known-hosts`).
+`--ssh-insecure` skips the check, for local test boards only. Each `start`
+dials a fresh connection.
+
 ## Use it from a script
 
 ```sh
@@ -104,6 +125,7 @@ context.
 | `render` | Composes the screen and images into a PNG |
 | `input` | Encodes keys, text and mouse events for the program's modes |
 | `session` | Runs a program in a PTY (or attaches a transport) with wait conditions |
+| `sshconn` | SSH transport: PTY with pixel size, env, window changes, host keys |
 | `term` | Ties session, graphics and renderer into one terminal |
 | `mcpserver` | The MCP tools agents use |
 | `script` | The script player behind `agentterm run` |

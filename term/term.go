@@ -39,6 +39,34 @@ const (
 	Plain Profile = "plain"
 )
 
+// Valid reports whether p is a known profile.
+func (p Profile) Valid() error {
+	switch p {
+	case Kitty, KittySilent, ANSI, Plain:
+		return nil
+	}
+	return fmt.Errorf("unknown profile %q (choose kitty, kitty-silent, ansi or plain)", string(p))
+}
+
+// Term is the TERM value the profile claims.
+func (p Profile) Term() string {
+	switch p {
+	case ANSI:
+		return "xterm-256color"
+	case Plain:
+		return "xterm"
+	}
+	return "xterm-kitty"
+}
+
+// Env is the environment the profile sets (COLORTERM).
+func (p Profile) Env() []string {
+	if p == Plain {
+		return []string{"COLORTERM="}
+	}
+	return []string{"COLORTERM=truecolor"}
+}
+
 // Profiles lists the supported profiles.
 func Profiles() []Profile { return []Profile{Kitty, KittySilent, ANSI, Plain} }
 
@@ -115,21 +143,14 @@ func Start(opts Options) (*Terminal, error) {
 		Argv: opts.Argv, Dir: opts.Dir, Cols: opts.Cols, Rows: opts.Rows,
 		CellSize: opts.CellSize, Output: opts.Output,
 	}
-	switch opts.Profile {
-	case Kitty, KittySilent:
-		cfg.Term = "xterm-kitty"
-		cfg.Graphics = graphics{t: t, silent: opts.Profile == KittySilent}
-		cfg.Env = append(cfg.Env, "COLORTERM=truecolor")
-	case ANSI:
-		cfg.Term = "xterm-256color"
-		cfg.Env = append(cfg.Env, "COLORTERM=truecolor")
-	case Plain:
-		cfg.Term = "xterm"
-		cfg.Env = append(cfg.Env, "COLORTERM=")
-	default:
-		return nil, fmt.Errorf("unknown profile %q (choose kitty, kitty-silent, ansi or plain)", opts.Profile)
+	if err := opts.Profile.Valid(); err != nil {
+		return nil, err
 	}
-	cfg.Env = append(cfg.Env, opts.Env...)
+	cfg.Term = opts.Profile.Term()
+	if opts.Profile == Kitty || opts.Profile == KittySilent {
+		cfg.Graphics = graphics{t: t, silent: opts.Profile == KittySilent}
+	}
+	cfg.Env = append(opts.Profile.Env(), opts.Env...)
 	var err error
 	if opts.Transport != nil {
 		t.sess, err = session.Attach(opts.Transport, cfg)
