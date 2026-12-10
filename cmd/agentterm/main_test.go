@@ -65,3 +65,21 @@ func TestRecordAndReplay(t *testing.T) {
 		t.Fatalf("frames: %s", errb.String())
 	}
 }
+
+func TestConformanceCommand(t *testing.T) {
+	var out, errb bytes.Buffer
+	if run([]string{"conformance", "list"}, nil, &out, &errb) != 0 || !strings.Contains(out.String(), "kitty-z") {
+		t.Fatalf("list: %s", out.String())
+	}
+	dir := t.TempDir()
+	if code := run([]string{"conformance", "--cell", "8x16", "render", "boxes", dir + "/b.png"}, nil, &out, &errb); code != 0 {
+		t.Fatalf("render: %s", errb.String())
+	}
+	out.Reset()
+	if run([]string{"conformance", "show", "wide"}, strings.NewReader("\n"), &out, &errb) != 0 || !strings.Contains(out.String(), "日本語") {
+		t.Fatalf("show: %q", out.String())
+	}
+	if run([]string{"conformance", "render", "nope", dir + "/x.png"}, nil, &out, &errb) == 0 {
+		t.Fatal("unknown case accepted")
+	}
+}
