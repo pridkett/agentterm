@@ -37,6 +37,7 @@ import (
 // Image is a stored image.
 type Image struct {
 	ID     uint32
+	Alt    bool   // stored for the alternate screen; each screen has its own images
 	Number uint32 // I= number given by the program, if any
 	Img    image.Image
 	Bytes  int // decoded size, counted against the memory limit
@@ -90,7 +91,7 @@ type Limits struct {
 // Store holds images and placements.
 type Store struct {
 	limits     Limits
-	images     map[uint32]*Image
+	images     map[imageKey]*Image
 	placements []*Placement
 	nextID     uint32
 	seq        uint64
@@ -99,6 +100,15 @@ type Store struct {
 	events     []Event
 	errors     int
 }
+
+// imageKey names an image on one screen. Like kitty and Ghostty, agentterm
+// keeps separate images for the main and alternate screens.
+type imageKey struct {
+	alt bool
+	id  uint32
+}
+
+func keyOf(img *Image) imageKey { return imageKey{img.Alt, img.ID} }
 
 // transfer is a chunked upload in progress.
 type transfer struct {
@@ -117,7 +127,7 @@ func NewStore(l Limits) *Store {
 	if l.Pixels <= 0 {
 		l.Pixels = 10000 * 10000
 	}
-	return &Store{limits: l, images: map[uint32]*Image{}, nextID: 1 << 31}
+	return &Store{limits: l, images: map[imageKey]*Image{}, nextID: 1 << 31}
 }
 
 // APC handles one APC string from the emulator. Strings that are not
@@ -164,23 +174,28 @@ func (s *Store) Scroll(alt bool, top, bottom, n int) {
 	s.placements = kept
 }
 
-// Clear removes placements from a cleared screen; a reset (both) also frees
-// every image, as kitty does.
+// Clear handles a full clear (ED 2 or ED 3, or entering a screen with
+// clearing): it removes that screen's placements and frees its images that
+// are left without one. A reset (both) frees everything.
 func (s *Store) Clear(alt, both bool) {
 	if both {
 		s.placements = nil
-		s.images = map[uint32]*Image{}
+		s.images = map[imageKey]*Image{}
 		s.bytes = 0
 		s.pending = nil
 		return
 	}
-	kept := s.placements[:0]
-	for _, p := range s.placements {
-		if p.Alt != alt {
-			kept = append(kept, p)
+	s.dropPlacements(func(p *Placement) bool { return p.Alt == alt })
+	// kitty and Ghostty then free every image of that screen left without a
+	// placement, including one uploaded but not yet placed. xterm.js keeps
+	// them, so a program that uploads, clears and then places works there
+	// and fails in kitty and Ghostty; agentterm follows kitty and Ghostty.
+	for k, img := range s.images {
+		if k.alt == alt && !s.placed(k) {
+			delete(s.images, k)
+			s.bytes -= img.Bytes
 		}
 	}
-	s.placements = kept
 }
 
 // Layers returns the placements on a screen, resolved for drawing, in
@@ -188,7 +203,7 @@ func (s *Store) Clear(alt, both bool) {
 func (s *Store) Layers(alt bool, cell image.Point) []Layer {
 	var out []Layer
 	for _, p := range s.placements {
-		img := s.images[p.ImageID]
+		img := s.images[imageKey{p.Alt, p.ImageID}]
 		if p.Alt != alt || img == nil {
 			continue
 		}
@@ -215,7 +230,12 @@ func (s *Store) Images() []Image {
 	for _, img := range s.images {
 		out = append(out, *img)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Alt != out[j].Alt {
+			return !out[i].Alt
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
@@ -230,7 +250,7 @@ func (s *Store) Errors() int { return s.errors }
 
 // Footprint returns the cells a placement covers.
 func (s *Store) Footprint(p Placement, cell image.Point) image.Rectangle {
-	img := s.images[p.ImageID]
+	img := s.images[imageKey{p.Alt, p.ImageID}]
 	if img == nil {
 		return image.Rectangle{}
 	}
@@ -315,7 +335,7 @@ func (s *Store) command(t *vt.Terminal, keys map[byte]string, payload string) {
 	var img *Image
 	switch action {
 	case "t", "T":
-		img, err = s.transmit(keys, payload, &ev)
+		img, err = s.transmit(t.AltScreen(), keys, payload, &ev)
 		if err == nil && action == "T" {
 			err = s.place(t, img, keys)
 		}
@@ -326,7 +346,7 @@ func (s *Store) command(t *vt.Terminal, keys map[byte]string, payload string) {
 			ev.Detail = fmt.Sprintf("query %dx%d", decoded.Bounds().Dx(), decoded.Bounds().Dy())
 		}
 	case "p":
-		img, err = s.lookup(keys)
+		img, err = s.lookup(t.AltScreen(), keys)
 		if err == nil {
 			ev.ImageID = img.ID
 			err = s.place(t, img, keys)
@@ -394,7 +414,7 @@ func (s *Store) log(ev Event) {
 	}
 }
 
-func (s *Store) transmit(keys map[byte]string, payload string, ev *Event) (*Image, error) {
+func (s *Store) transmit(alt bool, keys map[byte]string, payload string, ev *Event) (*Image, error) {
 	decoded, err := s.decode(keys, payload)
 	if err != nil {
 		return nil, err
@@ -407,14 +427,14 @@ func (s *Store) transmit(keys map[byte]string, payload string, ev *Event) (*Imag
 		s.nextID++
 		id = s.nextID
 	}
-	if old := s.images[id]; old != nil {
+	if old := s.images[imageKey{alt, id}]; old != nil {
 		s.bytes -= old.Bytes
-		s.dropPlacements(func(p *Placement) bool { return p.ImageID == id })
+		s.dropPlacements(func(p *Placement) bool { return p.Alt == alt && p.ImageID == id })
 	}
 	b := decoded.Bounds()
 	s.seq++
-	img := &Image{ID: id, Number: number, Img: decoded, Bytes: b.Dx() * b.Dy() * 4, added: s.seq}
-	s.images[id] = img
+	img := &Image{ID: id, Alt: alt, Number: number, Img: decoded, Bytes: b.Dx() * b.Dy() * 4, added: s.seq}
+	s.images[keyOf(img)] = img
 	s.bytes += img.Bytes
 	s.evict()
 	ev.Detail = fmt.Sprintf("%s %dx%d", formatName(keys['f']), b.Dx(), b.Dy())
@@ -426,21 +446,21 @@ func (s *Store) evict() {
 	for s.bytes > s.limits.Bytes {
 		var oldest *Image
 		for _, img := range s.images {
-			if !s.placed(img.ID) && (oldest == nil || img.added < oldest.added) {
+			if !s.placed(keyOf(img)) && (oldest == nil || img.added < oldest.added) {
 				oldest = img
 			}
 		}
 		if oldest == nil {
 			return
 		}
-		delete(s.images, oldest.ID)
+		delete(s.images, keyOf(oldest))
 		s.bytes -= oldest.Bytes
 	}
 }
 
-func (s *Store) placed(id uint32) bool {
+func (s *Store) placed(k imageKey) bool {
 	for _, p := range s.placements {
-		if p.ImageID == id {
+		if p.Alt == k.alt && p.ImageID == k.id {
 			return true
 		}
 	}
@@ -568,9 +588,9 @@ func readFile(path string, keys map[byte]string, temporary bool) ([]byte, error)
 	return data, nil
 }
 
-func (s *Store) lookup(keys map[byte]string) (*Image, error) {
+func (s *Store) lookup(alt bool, keys map[byte]string) (*Image, error) {
 	if id := num(keys, 'i'); id != 0 {
-		if img := s.images[id]; img != nil {
+		if img := s.images[imageKey{alt, id}]; img != nil {
 			return img, nil
 		}
 		return nil, fail("ENOENT", "no image with id %d", id)
@@ -578,7 +598,7 @@ func (s *Store) lookup(keys map[byte]string) (*Image, error) {
 	if n := num(keys, 'I'); n != 0 {
 		var newest *Image
 		for _, img := range s.images {
-			if img.Number == n && (newest == nil || img.added > newest.added) {
+			if img.Alt == alt && img.Number == n && (newest == nil || img.added > newest.added) {
 				newest = img
 			}
 		}
@@ -673,17 +693,17 @@ func (s *Store) delete(t *vt.Terminal, keys map[byte]string) error {
 		match = func(p *Placement) bool { return p.Alt == alt }
 	case "i":
 		id, pid := num(keys, 'i'), num(keys, 'p')
-		match = func(p *Placement) bool { return p.ImageID == id && (pid == 0 || p.ID == pid) }
+		match = func(p *Placement) bool { return p.Alt == alt && p.ImageID == id && (pid == 0 || p.ID == pid) }
 		if pid == 0 {
 			images = append(images, id)
 		}
 	case "n":
-		img, err := s.lookup(map[byte]string{'I': keys['I']})
+		img, err := s.lookup(alt, map[byte]string{'I': keys['I']})
 		if err != nil {
 			return nil // nothing to delete is not an error
 		}
 		pid := num(keys, 'p')
-		match = func(p *Placement) bool { return p.ImageID == img.ID && (pid == 0 || p.ID == pid) }
+		match = func(p *Placement) bool { return p.Alt == alt && p.ImageID == img.ID && (pid == 0 || p.ID == pid) }
 		if pid == 0 {
 			images = append(images, img.ID)
 		}
@@ -708,10 +728,10 @@ func (s *Store) delete(t *vt.Terminal, keys map[byte]string) error {
 		match = func(p *Placement) bool { return p.Alt == alt && p.Z == z }
 	case "r":
 		lo, hi := num(keys, 'x'), num(keys, 'y')
-		match = func(p *Placement) bool { return p.ImageID >= lo && p.ImageID <= hi }
-		for id := range s.images {
-			if id >= lo && id <= hi {
-				images = append(images, id)
+		match = func(p *Placement) bool { return p.Alt == alt && p.ImageID >= lo && p.ImageID <= hi }
+		for k := range s.images {
+			if k.alt == alt && k.id >= lo && k.id <= hi {
+				images = append(images, k.id)
 			}
 		}
 	case "f":
@@ -727,8 +747,9 @@ func (s *Store) delete(t *vt.Terminal, keys map[byte]string) error {
 	s.dropPlacements(match)
 	if free {
 		for _, id := range images {
-			if img := s.images[id]; img != nil && !s.placed(id) {
-				delete(s.images, id)
+			k := imageKey{alt, id}
+			if img := s.images[k]; img != nil && !s.placed(k) {
+				delete(s.images, k)
 				s.bytes -= img.Bytes
 			}
 		}

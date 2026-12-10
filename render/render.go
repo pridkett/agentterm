@@ -1,6 +1,7 @@
 // Package render draws a terminal screen and its placed images into an RGBA
-// image or PNG. Layers follow Kitty: cell backgrounds, images with negative
-// z-index, text, then the remaining images. Block elements and box drawing
+// image or PNG. Layers follow Kitty: the default background, images with a
+// z-index below -1,073,741,824, backgrounds of cells that set a color, other
+// images with a negative z-index, text, then the remaining images. Block elements and box drawing
 // are drawn from geometry so ANSI art joins without gaps; other text uses Go
 // Mono or fonts loaded with LoadFonts.
 package render
@@ -28,7 +29,7 @@ type Image struct {
 	Cell   image.Point     // top-left cell (column, row), zero-based; row may be negative when scrolled partly off the top
 	Offset image.Point     // pixel offset inside that cell
 	Size   image.Point     // destination size in pixels; zero means the source size
-	Z      int32           // z-index: < 0 draws under text, >= 0 over text
+	Z      int32           // z-index: < 0 draws under text, >= 0 over text; below BelowBackground also under set cell backgrounds
 }
 
 // Options control rendering.
@@ -68,6 +69,12 @@ func Render(s vt.Snapshot, images []Image, o Options) *image.RGBA {
 		fg, bg color.RGBA
 	}
 	texts := make([]text, 0, s.Cols*s.Rows)
+	type fill struct {
+		r  image.Rectangle
+		bg color.RGBA
+	}
+	var opaque []fill // cell backgrounds drawn over below-background images
+	fillRGBA(dst, image.Rect(0, 0, s.Cols*cell.X, s.Rows*cell.Y), DefaultBg)
 	for y := range s.Rows {
 		row := cellRow(s, y)
 		for x := 0; x < s.Cols; x++ {
@@ -81,7 +88,13 @@ func Render(s vt.Snapshot, images []Image, o Options) *image.RGBA {
 			}
 			fg, bg := cellColors(c, x == cur.X && y == cur.Y)
 			r := image.Rect(x*cell.X, y*cell.Y, (x+cells)*cell.X, (y+1)*cell.Y)
-			fillRGBA(dst, r, bg)
+			// Only a set background color, reverse video or the cursor is
+			// opaque over images below the background layer.
+			if c.Bg.Kind != vt.DefaultColor || (c.Attr&vt.Reverse != 0) != (x == cur.X && y == cur.Y) {
+				opaque = append(opaque, fill{r, bg})
+			} else if bg != DefaultBg {
+				fillRGBA(dst, r, bg)
+			}
 			if c.Attr&vt.Hidden == 0 && (!c.Blank() || c.Attr&(vt.Underline|vt.Strike) != 0) {
 				texts = append(texts, text{c, r, cells, fg, bg})
 			}
@@ -91,8 +104,18 @@ func Render(s vt.Snapshot, images []Image, o Options) *image.RGBA {
 
 	ordered := slices.Clone(images)
 	slices.SortStableFunc(ordered, func(a, b Image) int { return cmp.Compare(a.Z, b.Z) })
-	split, _ := slices.BinarySearchFunc(ordered, int32(0), func(im Image, z int32) int { return cmp.Compare(im.Z, z) })
-	for _, im := range ordered[:split] {
+	find := func(z int32) int {
+		i, _ := slices.BinarySearchFunc(ordered, z, func(im Image, z int32) int { return cmp.Compare(im.Z, z) })
+		return i
+	}
+	under, split := find(BelowBackground), find(0)
+	for _, im := range ordered[:under] {
+		drawImage(dst, im, cell)
+	}
+	for _, f := range opaque {
+		fillRGBA(dst, f.r, f.bg)
+	}
+	for _, im := range ordered[under:split] {
 		drawImage(dst, im, cell)
 	}
 
@@ -124,6 +147,10 @@ func Render(s vt.Snapshot, images []Image, o Options) *image.RGBA {
 	}
 	return cropScale(dst, o.Crop, o.Scale, cell, s.Cols, s.Rows)
 }
+
+// BelowBackground is the z-index under which Kitty draws an image beneath
+// cells that set a background color, not only beneath text.
+const BelowBackground = -1 << 30
 
 func cellRow(s vt.Snapshot, y int) []vt.Cell {
 	if y >= 0 && y < len(s.Cells) {

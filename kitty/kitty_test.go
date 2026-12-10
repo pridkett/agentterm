@@ -103,7 +103,7 @@ func TestRawFormatsAndCompression(t *testing.T) {
 	if got := r.replies(); got != "\x1b_Gi=1;OK\x1b\\" {
 		t.Fatalf("rgb reply = %q", got)
 	}
-	if c := color.NRGBAModel.Convert(r.s.images[1].Img.At(1, 0)).(color.NRGBA); c != (color.NRGBA{4, 5, 6, 255}) {
+	if c := color.NRGBAModel.Convert(r.s.images[imageKey{id: 1}].Img.At(1, 0)).(color.NRGBA); c != (color.NRGBA{4, 5, 6, 255}) {
 		t.Fatalf("rgb pixel = %v", c)
 	}
 	var z bytes.Buffer
@@ -114,7 +114,7 @@ func TestRawFormatsAndCompression(t *testing.T) {
 	if got := r.replies(); got != "\x1b_Gi=2;OK\x1b\\" {
 		t.Fatalf("rgba zlib reply = %q", got)
 	}
-	if c := r.s.images[2].Img.At(0, 0).(color.NRGBA); c != (color.NRGBA{9, 8, 7, 128}) {
+	if c := r.s.images[imageKey{id: 2}].Img.At(0, 0).(color.NRGBA); c != (color.NRGBA{9, 8, 7, 128}) {
 		t.Fatalf("rgba pixel = %v", c)
 	}
 	r.write("\x1b_Ga=t,f=32,s=4,v=4,i=3;AAAA\x1b\\")
@@ -202,7 +202,7 @@ func TestDeleteModes(t *testing.T) {
 		if got := len(r.s.Placements(false)); got != c.left {
 			t.Errorf("%q left %d placements, want %d", c.cmd, got, c.left)
 		}
-		if _, ok := r.s.images[1]; ok != c.image && strings.Contains(c.cmd, "i=1") {
+		if _, ok := r.s.images[imageKey{id: 1}]; ok != c.image && strings.Contains(c.cmd, "i=1") {
 			t.Errorf("%q image 1 kept = %v, want %v", c.cmd, ok, c.image)
 		}
 	}
@@ -211,17 +211,57 @@ func TestDeleteModes(t *testing.T) {
 func TestClearResetAndAltScreen(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString(pngData(t, testImage(10, 20, color.Black)))
 	r := newRig(20, 5).write("\x1b_Ga=T,f=100,i=1,C=1,q=2;" + data + "\x1b\\")
+	// Each screen has its own images, as in kitty and Ghostty: the main
+	// screen's image cannot be placed on the alternate screen.
 	r.write("\x1b[?1049h\x1b_Ga=p,i=1,C=1,q=2;\x1b\\")
-	if len(r.s.Placements(true)) != 1 || len(r.s.Placements(false)) != 1 {
-		t.Fatal("each screen keeps its own placements")
+	if len(r.s.Placements(true)) != 0 || r.s.Errors() != 1 {
+		t.Fatal("the alternate screen placed the main screen's image")
+	}
+	r.write("\x1b_Ga=T,f=100,i=1,C=1,q=2;" + data + "\x1b\\")
+	if len(r.s.Placements(true)) != 1 || len(r.s.Placements(false)) != 1 || len(r.s.Images()) != 2 {
+		t.Fatal("each screen keeps its own images and placements")
 	}
 	r.write("\x1b[2J")
-	if len(r.s.Placements(true)) != 0 || len(r.s.Placements(false)) != 1 {
-		t.Fatal("clearing the alt screen must leave the main screen's images")
+	if len(r.s.Placements(true)) != 0 || len(r.s.Placements(false)) != 1 || len(r.s.Images()) != 1 {
+		t.Fatal("clearing the alt screen must free only its own images")
 	}
 	r.write("\x1b[?1049l\x1bc")
 	if len(r.s.Placements(false)) != 0 || len(r.s.Images()) != 0 {
 		t.Fatal("reset must free everything")
+	}
+}
+
+// kitty and Ghostty free every image without a placement on a full clear,
+// including one uploaded and not yet placed; erasing with ED 0 keeps it.
+func TestFullClearFreesUnplacedImages(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString(pngData(t, testImage(10, 20, color.Black)))
+	upload := "\x1b_Ga=t,f=100,i=7,q=2;" + data + "\x1b\\"
+	place := "\x1b[1;1H\x1b_Ga=p,i=7,p=1,C=1,q=2;\x1b\\"
+
+	r := newRig(20, 5).write(upload + "\x1b[2J" + place)
+	if len(r.s.Placements(false)) != 0 || r.s.Errors() != 1 || !strings.HasPrefix(r.s.Events()[1].Result, "ENOENT") {
+		t.Fatalf("upload, ED 2, place must fail: %+v", r.s.Events())
+	}
+
+	r = newRig(20, 5).write(upload + "\x1b[H\x1b[J" + place)
+	if len(r.s.Placements(false)) != 1 || r.s.Errors() != 0 {
+		t.Fatal("ED 0 must keep stored images")
+	}
+	// A placed image survives only while placed: ED 2 removes the placement
+	// and then frees the image, so a later a=p fails too.
+	r.write("\x1b[2J" + place)
+	if len(r.s.Placements(false)) != 0 || len(r.s.Images()) != 0 || r.s.Errors() != 1 {
+		t.Fatal("an image cleared with its placement must be freed")
+	}
+
+	// Deleting placements with a=d,d=a keeps images until a clear.
+	r = newRig(20, 5).write(upload + place + "\x1b_Ga=d,d=a,q=2\x1b\\")
+	if len(r.s.Images()) != 1 {
+		t.Fatal("a=d,d=a must keep the image")
+	}
+	r.write("\x1b[2J")
+	if len(r.s.Images()) != 0 {
+		t.Fatal("ED 2 must free the now unplaced image")
 	}
 }
 
