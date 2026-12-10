@@ -82,8 +82,17 @@ type Options struct {
 	Fonts    *render.Fonts
 	// Output receives a copy of the program's raw output (recording).
 	Output io.Writer
+	// Recorder, if set, is told about input sent and resizes, alongside
+	// Output, to record a whole session.
+	Recorder Recorder
 	// Transport, if set, is used instead of starting Argv locally (SSH).
 	Transport session.Transport
+}
+
+// Recorder hears what a Terminal sends to its program.
+type Recorder interface {
+	Input(p []byte)
+	Resize(cols, rows int, cell image.Point)
 }
 
 // Terminal is a running program with its screen and images.
@@ -190,14 +199,14 @@ func (t *Terminal) Keys(names ...string) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.sess.Write(b)
+	_, err = t.write(b)
 	return err
 }
 
 // Type sends text as typed, or as a paste.
 func (t *Terminal) Type(text string, paste bool) error {
 	m, _ := t.modes()
-	_, err := t.sess.Write(input.Text(text, paste, m))
+	_, err := t.write(input.Text(text, paste, m))
 	return err
 }
 
@@ -208,7 +217,7 @@ func (t *Terminal) Mouse(ev input.Mouse) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.sess.Write(b)
+	_, err = t.write(b)
 	return err
 }
 
@@ -219,13 +228,32 @@ func (t *Terminal) Click(b input.Button, x, y int) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.sess.Write(data)
+	_, err = t.write(data)
 	return err
 }
 
 // Resize changes the window size; a zero cell size keeps the current one.
 func (t *Terminal) Resize(cols, rows int, cell image.Point) error {
-	return t.sess.Resize(cols, rows, cell)
+	if err := t.sess.Resize(cols, rows, cell); err != nil {
+		return err
+	}
+	if t.opts.Recorder != nil {
+		var c image.Point
+		t.sess.Do(func(v *vt.Terminal) { c = v.CellSize() })
+		t.opts.Recorder.Resize(cols, rows, c)
+	}
+	return nil
+}
+
+// Write sends raw bytes to the program.
+func (t *Terminal) Write(p []byte) (int, error) { return t.write(p) }
+
+func (t *Terminal) write(p []byte) (int, error) {
+	n, err := t.sess.Write(p)
+	if t.opts.Recorder != nil && n > 0 {
+		t.opts.Recorder.Input(p[:n])
+	}
+	return n, err
 }
 
 // Cond is what to wait for. Images waits for that many new image

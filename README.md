@@ -89,6 +89,19 @@ log
 See `go doc github.com/pridkett/agentterm/script` for every command, and run
 `agentterm keys` for the key names.
 
+## Record and replay
+
+`--record session.cast` writes each start as an asciicast v2 file (asciinema
+can play it). The file holds output, input, window resizes, and a marker for
+each cell-size change. `agentterm replay` feeds a cast back through the
+emulator, so a bug can be looked at frame by frame, Kitty images included:
+
+```sh
+agentterm replay session.cast                         # screen text at the end
+agentterm replay --at 12.5 --shot at12.png session.cast
+agentterm replay --every 0.5 --out frames session.cast
+```
+
 ## Profiles
 
 | profile | TERM | graphics |
@@ -129,4 +142,5 @@ context.
 | `term` | Ties session, graphics and renderer into one terminal |
 | `mcpserver` | The MCP tools agents use |
 | `script` | The script player behind `agentterm run` |
+| `record` | asciicast v2 recording and deterministic replay |
 | `cmd/agentterm` | The command-line tool |
