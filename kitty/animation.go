@@ -134,12 +134,12 @@ func (a *animation) cycle() int64 {
 	return total
 }
 
-// shown returns the image a placement of img draws now.
-func (s *Store) shown(img *Image) image.Image {
+// shown returns the image a placement of img draws at time at.
+func shown(img *Image, at time.Time) image.Image {
 	if img.anim == nil {
 		return img.Img
 	}
-	return img.anim.frames[img.anim.frameAt(s.Clock())].img
+	return img.anim.frames[img.anim.frameAt(at)].img
 }
 
 // animate gives img a frame list, starting from its own pixels.

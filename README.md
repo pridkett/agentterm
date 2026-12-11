@@ -43,7 +43,9 @@ The MCP tools:
 | `mouse` | click, press, release, drag, move or scroll at a cell (cells are numbered from 1) |
 | `resize` | change the window's cells and/or the cell size in pixels |
 | `wait_for` | wait for text, a regex, text gone, quiet, N new images, or exit |
-| `screenshot` | PNG with Kitty images; crop to cells or scale; JSON state |
+| `screenshot` | PNG with Kitty images; crop to cells or scale; JSON state; `diff_previous` shows what changed since the last one |
+| `capture` | record frames at a set fps (optionally pressing keys to start the animation): contact sheet, per-frame diffs, GIF, manifest; `baseline` diffs against an earlier capture |
+| `diff_images` | compare two PNGs, two captures, or a PNG with the screen now; returns changed regions and a highlight image |
 | `screen` | text and state without a picture |
 | `graphics_log` | every Kitty graphics command and how it was answered |
 | `stop` | hang up and report the exit |
@@ -117,6 +119,25 @@ agentterm replay --at 12.5 --shot at12.png session.cast
 agentterm replay --every 0.5 --out frames session.cast
 ```
 
+## Capture animation
+
+`capture` samples the screen at a set frame rate and writes
+`frame-NNNN.png`, `change-NNNN.png` (changes in red, regions outlined),
+`contact.png` (every frame labelled with its time and how much changed),
+`capture.gif` and `manifest.json`. Real-time captures see both a program's
+own redraws and Kitty playback. `virtual` captures render back to back on a
+stepped clock: exact and instant for Kitty playback, but the program does not
+advance. See [docs/animation-capture.md](docs/animation-capture.md).
+
+```sh
+# in a script: press a key, record 2s at 15 fps, fail on >0.5% drift
+capture run2 fps=15 for=2s keys=a baseline=run1 max-diff=0.5
+# from a recording, on the recording's clock
+agentterm replay --fps 10 --capture frames --from 3 --at 6 session.cast
+# compare two PNGs or two capture directories (exit 1 when they differ)
+agentterm diff run1 run2 --out diffs
+```
+
 ## Profiles
 
 | profile | TERM | graphics |
@@ -150,8 +171,11 @@ context.
     here, as in those terminals; erasing with ED 0 keeps images.
   - A z-index below -1,073,741,824 draws under cells that set a background
     color; other negative values draw over cell backgrounds and under text.
-  - Not supported: animation, Unicode placeholders and shared memory. These
-    are answered with an error, so a program's use of them is visible.
+  - Animation: frames (`a=f`, including in-place edits of the root frame),
+    playback (`a=a`) and composition (`a=c`). Playback runs on the store's
+    clock, so captures and replays show the frame a person would see.
+  - Not supported: Unicode placeholders and shared memory. These are
+    answered with an error, so a program's use of them is visible.
 - **Rendering:** embedded Go Mono, with box-drawing and block characters
   drawn from geometry so BBS art joins without gaps.
 

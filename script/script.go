@@ -25,6 +25,10 @@
 //	shot out.png [c r w h]    # save a PNG, optionally cropped to cells
 //	log                       # print the Kitty graphics log
 //	inspect [c r w h]         # print colors and attributes as styled runs
+//	capture dir [fps=10] [for=2s] [virtual] [keys=a,enter] [baseline=dir] [max-diff=0.5]
+//	                          # record frames, a contact sheet, a GIF and a
+//	                          # manifest; with baseline, fail if any frame
+//	                          # differs by more than max-diff percent
 package script
 
 import (
@@ -40,6 +44,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pridkett/agentterm/capture"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/session"
 	"github.com/pridkett/agentterm/term"
@@ -292,6 +297,8 @@ func (r *Runner) step(ctx context.Context, line string) error {
 		for _, e := range events {
 			fmt.Fprintf(r.Out, "a=%s i=%d p=%d %s → %s\n", e.Action, e.ImageID, e.PlaceID, e.Detail, e.Result)
 		}
+	case "capture":
+		return r.capture(ctx, fields)
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}
@@ -314,4 +321,80 @@ func pair(f []string) (int, int, error) {
 func cell(f []string) (int, int, error) {
 	x, y, err := pair(f)
 	return x - 1, y - 1, err
+}
+
+// capture records the screen over time; see the package comment.
+func (r *Runner) capture(ctx context.Context, fields []string) error {
+	if len(fields) == 0 {
+		return errors.New("capture needs a directory")
+	}
+	dir := fields[0]
+	if !filepath.IsAbs(dir) && r.Dir != "" {
+		dir = filepath.Join(r.Dir, dir)
+	}
+	var o capture.Options
+	var keys []string
+	baseline, maxDiff := "", -1.0
+	for _, f := range fields[1:] {
+		k, v, _ := strings.Cut(f, "=")
+		var err error
+		switch k {
+		case "fps":
+			o.FPS, err = strconv.ParseFloat(v, 64)
+		case "for":
+			o.Duration, err = time.ParseDuration(v)
+		case "virtual":
+			o.Virtual = true
+		case "keys":
+			keys = strings.Split(v, ",")
+		case "baseline":
+			baseline = v
+			if !filepath.IsAbs(baseline) && r.Dir != "" {
+				baseline = filepath.Join(r.Dir, baseline)
+			}
+		case "max-diff":
+			maxDiff, err = strconv.ParseFloat(v, 64)
+		default:
+			return fmt.Errorf("capture: unknown option %q", f)
+		}
+		if err != nil {
+			return fmt.Errorf("capture %s: %v", k, err)
+		}
+	}
+	src := r.T.CaptureSource(term.SnapshotOptions{})
+	if len(keys) > 0 {
+		inner, pressed := src, false
+		src = func(at time.Time) (image.Image, error) {
+			img, err := inner(at)
+			if err == nil && !pressed {
+				pressed = true
+				err = r.T.Keys(keys...)
+			}
+			return img, err
+		}
+	}
+	c, err := capture.Record(ctx, src, o)
+	if err != nil {
+		return err
+	}
+	if err := c.Write(dir, capture.AllOutputs); err != nil {
+		return err
+	}
+	fmt.Fprintln(r.Out, c.Summary())
+	if baseline == "" {
+		return nil
+	}
+	before, err := capture.Load(baseline)
+	if err != nil {
+		return err
+	}
+	d, err := capture.CompareRuns(before, c, o.Diff, dir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(r.Out, "against "+baseline+": "+d.Summary())
+	if maxDiff >= 0 && (d.MaxPercent > maxDiff || d.CountChanged) {
+		return fmt.Errorf("capture differs from %s by up to %.2f%%, more than max-diff %g", baseline, d.MaxPercent, maxDiff)
+	}
+	return nil
 }

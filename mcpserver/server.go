@@ -23,6 +23,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/pridkett/agentterm/capture"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/session"
 	"github.com/pridkett/agentterm/term"
@@ -50,6 +51,10 @@ type Server struct {
 	mcp  *mcp.Server
 	mu   sync.Mutex
 	t    *term.Terminal
+	// lastShot is the previous screenshot, for diff_previous; lastCapture is
+	// the previous capture's directory, for baseline previous.
+	lastShot    image.Image
+	lastCapture string
 }
 
 // New builds a server and registers its tools.
@@ -107,7 +112,7 @@ func (s *Server) instructions() string {
 		what = "`" + strings.Join(d.Argv, " ") + "`"
 	}
 	return fmt.Sprintf(`agentterm is a terminal emulator for agents. It runs %s in a %dx%d terminal with the %q profile (Kitty graphics are answered and drawn when the profile is kitty).
-Start with the start tool; keys, type and mouse return the screen text after the program settles, and screenshot returns a PNG of what a person would see, images included. Cells are numbered from 1. Use wait_for rather than sleeping, and graphics_log to see the Kitty graphics commands the program sent and how each was answered.`,
+Start with the start tool; keys, type and mouse return the screen text after the program settles, and screenshot returns a PNG of what a person would see, images included. Cells are numbered from 1. Use wait_for rather than sleeping, graphics_log to see the Kitty graphics commands the program sent and how each was answered, and capture to record animation as timed frames (with keys to start it, and a baseline to compare against an earlier run). screenshot with diff_previous, and diff_images, show what changed between two pictures.`,
 		what, max(d.Cols, 1), max(d.Rows, 1), string(orDefault(d.Profile, term.Kitty)))
 }
 
@@ -211,12 +216,13 @@ type waitIn struct {
 }
 
 type shotIn struct {
-	Col    int     `json:"col,omitempty" jsonschema:"crop: first column, from 1"`
-	Row    int     `json:"row,omitempty" jsonschema:"crop: first row, from 1"`
-	Cols   int     `json:"cols,omitempty" jsonschema:"crop: columns (default: to the right edge)"`
-	Rows   int     `json:"rows,omitempty" jsonschema:"crop: rows (default: to the bottom)"`
-	Scale  float64 `json:"scale,omitempty" jsonschema:"scale factor, e.g. 0.5 (default 1)"`
-	Cursor bool    `json:"cursor,omitempty" jsonschema:"draw the cursor"`
+	DiffPrevious bool    `json:"diff_previous,omitempty" jsonschema:"also compare with the previous screenshot and return what changed, with a highlight image"`
+	Col          int     `json:"col,omitempty" jsonschema:"crop: first column, from 1"`
+	Row          int     `json:"row,omitempty" jsonschema:"crop: first row, from 1"`
+	Cols         int     `json:"cols,omitempty" jsonschema:"crop: columns (default: to the right edge)"`
+	Rows         int     `json:"rows,omitempty" jsonschema:"crop: rows (default: to the bottom)"`
+	Scale        float64 `json:"scale,omitempty" jsonschema:"scale factor, e.g. 0.5 (default 1)"`
+	Cursor       bool    `json:"cursor,omitempty" jsonschema:"draw the cursor"`
 }
 
 type inspectIn struct {
@@ -280,6 +286,7 @@ func (s *Server) register() {
 		})
 	addTool(s, "inspect", "Report the exact colors and attributes of a region as runs of same-styled text (palette index or #rrggbb, plus the color drawn), and which images cover it. Use it to check styling that a screenshot only suggests.", true, s.inspect)
 	addTool(s, "graphics_log", "List the Kitty graphics commands the program sent and how each was answered, newest last.", true, s.graphicsLog)
+	s.registerCapture()
 	addTool(s, "stop", "Hang up the program and report how it ended.", false,
 		func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
 			t, err := s.current()
@@ -488,7 +495,27 @@ func (s *Server) screenshot(ctx context.Context, in shotIn) (*mcp.CallToolResult
 		}
 		o.Crop = image.Rect(x, y, x+w, y+h)
 	}
-	return s.result(t, o, true)
+	res, snap, err := s.resultSnap(t, o, true)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	prev := s.lastShot
+	s.lastShot = snap.Img
+	s.mu.Unlock()
+	if in.DiffPrevious {
+		if prev == nil {
+			res.Content = append(res.Content, &mcp.TextContent{Text: "no previous screenshot to compare with"})
+			return res, nil
+		}
+		d, mask := capture.Compare(prev, s.lastShot, capture.DiffOptions{})
+		diff, err := diffResult(d, capture.Highlight(s.lastShot, mask, d), "")
+		if err != nil {
+			return nil, err
+		}
+		res.Content = append(res.Content, diff.Content...)
+	}
+	return res, nil
 }
 
 func (s *Server) graphicsLog(ctx context.Context, in logIn) (*mcp.CallToolResult, error) {
@@ -544,9 +571,15 @@ func (s *Server) frame(t *term.Terminal, in settleIn, shot bool) (*mcp.CallToolR
 // result renders a snapshot as a header, the screen text and optionally a
 // PNG; with state it adds the JSON state.
 func (s *Server) result(t *term.Terminal, o term.SnapshotOptions, state bool) (*mcp.CallToolResult, error) {
+	res, _, err := s.resultSnap(t, o, state)
+	return res, err
+}
+
+// resultSnap is result that also returns the snapshot it showed.
+func (s *Server) resultSnap(t *term.Terminal, o term.SnapshotOptions, state bool) (*mcp.CallToolResult, term.Snapshot, error) {
 	snap, err := t.Snapshot(o)
 	if err != nil {
-		return nil, err
+		return nil, snap, err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%dx%d, cell %dx%dpx, cursor %d,%d", snap.Cols, snap.Rows, snap.CellWidth, snap.CellHeight, snap.Cursor.Col+1, snap.Cursor.Row+1)
@@ -558,6 +591,9 @@ func (s *Server) result(t *term.Terminal, o term.SnapshotOptions, state bool) (*
 	}
 	if snap.Mouse != "off" {
 		b.WriteString(", mouse " + snap.Mouse)
+	}
+	if snap.Animating {
+		b.WriteString(", Kitty animation playing (use capture to see it move)")
 	}
 	if n := len(snap.Images); n > 0 {
 		fmt.Fprintf(&b, ", %d image(s):", n)
@@ -585,7 +621,7 @@ func (s *Server) result(t *term.Terminal, o term.SnapshotOptions, state bool) (*
 	if snap.PNG != nil {
 		content = append(content, &mcp.ImageContent{Data: snap.PNG, MIMEType: "image/png"})
 	}
-	return &mcp.CallToolResult{Content: content}, nil
+	return &mcp.CallToolResult{Content: content}, snap, nil
 }
 
 // waitErr says what the screen showed when a wait failed.

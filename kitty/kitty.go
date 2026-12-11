@@ -211,7 +211,10 @@ func (s *Store) Clear(alt, both bool) {
 
 // Layers returns the placements on a screen, resolved for drawing, in
 // placement order.
-func (s *Store) Layers(alt bool, cell image.Point) []Layer {
+func (s *Store) Layers(alt bool, cell image.Point) []Layer { return s.LayersAt(alt, cell, s.Clock()) }
+
+// LayersAt is Layers with animated images shown as they are at time at.
+func (s *Store) LayersAt(alt bool, cell image.Point, at time.Time) []Layer {
 	var out []Layer
 	for _, p := range s.placements {
 		img := s.images[imageKey{p.Alt, p.ImageID}]
@@ -219,7 +222,7 @@ func (s *Store) Layers(alt bool, cell image.Point) []Layer {
 			continue
 		}
 		src := p.source(img)
-		out = append(out, Layer{Img: s.shown(img), Src: src, Cell: p.Cell, Offset: p.Offset, Size: p.size(src, cell), Z: p.Z})
+		out = append(out, Layer{Img: shown(img, at), Src: src, Cell: p.Cell, Offset: p.Offset, Size: p.size(src, cell), Z: p.Z})
 	}
 	return out
 }
