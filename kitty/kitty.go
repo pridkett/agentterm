@@ -7,8 +7,9 @@
 // (a=d), query (a=q); formats 24, 32 and 100 (PNG) with optional zlib
 // compression (o=z); chunked transfers (m=1); direct (t=d), file (t=f) and
 // temporary file (t=t) transmission; placement ids, image numbers, pixel
-// offsets, cell sizing (c, r), source rectangles and z-index. Animation,
-// shared memory, relative placements and Unicode placeholders are answered
+// offsets, cell sizing (c, r), source rectangles, z-index and animation
+// (a=f frames and edits, a=a playback, a=c composition; see animation.go).
+// Shared memory, relative placements and Unicode placeholders are answered
 // with an error so a program's use of them is visible.
 //
 // A Store is not safe for concurrent use; the session serializes access.
@@ -42,6 +43,15 @@ type Image struct {
 	Img    image.Image
 	Bytes  int // decoded size, counted against the memory limit
 	added  uint64
+	anim   *animation
+}
+
+// Frames returns how many frames the image has; 1 for a still image.
+func (img Image) Frames() int {
+	if img.anim == nil {
+		return 1
+	}
+	return len(img.anim.frames)
 }
 
 // Placement is an image shown on a screen.
@@ -99,6 +109,7 @@ type Store struct {
 	pending    *transfer
 	events     []Event
 	errors     int
+	now        func() time.Time
 }
 
 // imageKey names an image on one screen. Like kitty and Ghostty, agentterm
@@ -208,7 +219,7 @@ func (s *Store) Layers(alt bool, cell image.Point) []Layer {
 			continue
 		}
 		src := p.source(img)
-		out = append(out, Layer{Img: img.Img, Src: src, Cell: p.Cell, Offset: p.Offset, Size: p.size(src, cell), Z: p.Z})
+		out = append(out, Layer{Img: s.shown(img), Src: src, Cell: p.Cell, Offset: p.Offset, Size: p.size(src, cell), Z: p.Z})
 	}
 	return out
 }
@@ -355,7 +366,17 @@ func (s *Store) command(t *vt.Terminal, keys map[byte]string, payload string) {
 		ev.Detail = "delete " + keys['d']
 		err = s.delete(t, keys)
 	case "f", "a", "c":
-		err = fail("EINVAL", "animation (a=%s) is not supported by agentterm", action)
+		img, err = s.lookup(t.AltScreen(), keys)
+		if err == nil {
+			switch action {
+			case "f":
+				err = s.loadFrame(img, keys, payload, &ev)
+			case "a":
+				err = s.control(img, keys, &ev)
+			default:
+				err = s.compose(img, keys, &ev)
+			}
+		}
 	default:
 		err = fail("EINVAL", "unknown action a=%s", action)
 	}
