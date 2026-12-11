@@ -72,6 +72,15 @@ Looking:
 - `inspect` reports exact colours and attributes for a region.
 - `graphics_log` lists every image the program sent, with sizes and
   errors. Use it to confirm a redraw happened and to catch protocol errors.
+- Animation never shows in one screenshot. When the screen header says a
+  Kitty animation is playing, or a UI is meant to move (hover effects,
+  transitions, sprites), use `capture` (`fps`, `duration_ms`, `keys` to
+  trigger it) and look at the contact sheet. Each frame is labelled with its
+  time and how much changed. Use `return: "changes"` to see the changed frames
+  highlighted. Pass `baseline: "previous"` to check that a fix changed only
+  what you meant to.
+- `screenshot` with `diff_previous: true` shows exactly what an action
+  changed, which is useful when a redraw should touch only one region.
 
 Acting and waiting:
 - `keys` takes names: enter, esc, tab, up, f1, ctrl+c, a single character.

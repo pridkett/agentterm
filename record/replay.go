@@ -5,6 +5,8 @@ import (
 	"image"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/pridkett/agentterm/session"
 	"github.com/pridkett/agentterm/term"
@@ -17,6 +19,7 @@ type Player struct {
 	Events []Event
 	next   int
 	tr     *feed
+	clock  atomic.Int64 // replay time in microseconds
 }
 
 // feed is a transport whose Read hands out recorded output one chunk at a
@@ -72,7 +75,12 @@ func NewPlayer(h Header, events []Event, o term.Options) (*Player, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Player{T: t, Header: h, Events: events, tr: f}, nil
+	p := &Player{T: t, Header: h, Events: events, tr: f}
+	// Kitty animations play on the recording's clock, so a frame taken at
+	// --at shows what a person saw then, however fast the replay runs.
+	base := time.Unix(h.Timestamp, 0)
+	t.SetClock(func() time.Time { return base.Add(time.Duration(p.clock.Load()) * time.Microsecond) })
+	return p, nil
 }
 
 // Close stops the terminal.
@@ -100,8 +108,11 @@ func (p *Player) Until(t float64) error {
 			return err
 		}
 	}
+	p.setClock(t)
 	return nil
 }
+
+func (p *Player) setClock(seconds float64) { p.clock.Store(int64(seconds * 1e6)) }
 
 // Step plays one event.
 func (p *Player) Step() error {
@@ -110,6 +121,7 @@ func (p *Player) Step() error {
 	}
 	e := p.Events[p.next]
 	p.next++
+	p.setClock(e.Time)
 	switch e.Code {
 	case "o":
 		p.tr.send([]byte(e.Data))

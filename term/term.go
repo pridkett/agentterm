@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pridkett/agentterm/capture"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/kitty"
 	"github.com/pridkett/agentterm/render"
@@ -309,6 +310,12 @@ type SnapshotOptions struct {
 	Crop   image.Rectangle // zero-based cell rectangle; empty means all
 	Scale  float64         // 0 or 1 means unscaled
 	Cursor bool            // draw the cursor
+	// At draws Kitty animations as they are at this time instead of now,
+	// for captures on a virtual clock.
+	At time.Time
+	// NoPNG renders Img without encoding PNG, for callers that compare or
+	// combine frames.
+	NoPNG bool
 }
 
 // Snapshot is the state of the terminal at one moment.
@@ -330,6 +337,11 @@ type Snapshot struct {
 	Generation    uint64      `json:"generation"`
 	ImageWidth    int         `json:"image_width,omitempty"`
 	ImageHeight   int         `json:"image_height,omitempty"`
+	// Animating is set when a placed Kitty image is playing frames, so the
+	// screen changes without output; capture it over time to check it.
+	Animating bool `json:"animating,omitempty"`
+	// Img is the rendered screen when SnapshotOptions.Image is set.
+	Img *image.RGBA `json:"-"`
 }
 
 // Point is a zero-based cell.
@@ -364,9 +376,15 @@ func (t *Terminal) Snapshot(o SnapshotOptions) (Snapshot, error) {
 	var layers []kitty.Layer
 	var placements []kitty.Placement
 	var footprints []image.Rectangle
+	var animating bool
 	t.sess.Do(func(v *vt.Terminal) {
 		vs = v.Snapshot()
-		layers = t.store.Layers(vs.Alt, vs.CellSize)
+		at := o.At
+		if at.IsZero() {
+			at = t.store.Clock()
+		}
+		layers = t.store.LayersAt(vs.Alt, vs.CellSize, at)
+		animating = t.store.Animating(vs.Alt)
 		placements = t.store.Placements(vs.Alt)
 		for _, p := range placements {
 			footprints = append(footprints, t.store.Footprint(p, vs.CellSize))
@@ -377,7 +395,7 @@ func (t *Terminal) Snapshot(o SnapshotOptions) (Snapshot, error) {
 		CellWidth: vs.CellSize.X, CellHeight: vs.CellSize.Y,
 		Cursor: Point{vs.Cursor.X, vs.Cursor.Y}, CursorVisible: vs.CursorVisible,
 		AltScreen: vs.Alt, Title: vs.Title, Mouse: mouseMode(vs.Modes),
-		Modes: modeNames(vs.Modes), Generation: vs.Generation,
+		Modes: modeNames(vs.Modes), Generation: vs.Generation, Animating: animating,
 	}
 	for i, p := range placements {
 		s.Images = append(s.Images, ImageInfo{
@@ -402,12 +420,16 @@ func (t *Terminal) Snapshot(o SnapshotOptions) (Snapshot, error) {
 			imgs[i] = render.Image(l)
 		}
 		out := render.Render(vs, imgs, render.Options{Cursor: o.Cursor, Crop: o.Crop, Scale: o.Scale, Fonts: t.opts.Fonts})
+		s.Img = out
+		s.ImageWidth, s.ImageHeight = out.Bounds().Dx(), out.Bounds().Dy()
+		if o.NoPNG {
+			return s, nil
+		}
 		png, err := render.EncodePNG(out)
 		if err != nil {
 			return s, err
 		}
 		s.PNG = png
-		s.ImageWidth, s.ImageHeight = out.Bounds().Dx(), out.Bounds().Dy()
 	}
 	return s, nil
 }
@@ -487,3 +509,22 @@ func (t *Terminal) Graphics() (events []kitty.Event, errs int) {
 
 // ErrNoProgram is returned when Options has neither Argv nor Transport.
 var ErrNoProgram = errors.New("term: no program to run")
+
+// SetClock sets the clock Kitty animations play on; nil restores the wall
+// clock. A replay sets it to the recording's time.
+func (t *Terminal) SetClock(now func() time.Time) {
+	t.sess.Do(func(*vt.Terminal) { t.store.SetClock(now) })
+}
+
+// CaptureSource renders the screen for capture.Record, with Kitty
+// animations shown at the time the capture asks for.
+func (t *Terminal) CaptureSource(o SnapshotOptions) capture.Source {
+	return func(at time.Time) (image.Image, error) {
+		o.Image, o.NoPNG, o.At = true, true, at
+		s, err := t.Snapshot(o)
+		if err != nil {
+			return nil, err
+		}
+		return s.Img, nil
+	}
+}

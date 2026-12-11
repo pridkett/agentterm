@@ -306,7 +306,7 @@ func TestUnsupportedFeaturesAreErrorsAndLogged(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString(pngData(t, testImage(2, 2, color.White)))
 	r := newRig(10, 3).write("\x1b_Ga=f,i=1;" + data + "\x1b\\\x1b_Ga=T,U=1,f=100,i=2;" + data + "\x1b\\")
 	got := r.replies()
-	if !strings.Contains(got, "i=1;EINVAL:animation") || !strings.Contains(got, "i=2;EINVAL:Unicode placeholders") {
+	if !strings.Contains(got, "i=1;ENOENT:") || !strings.Contains(got, "i=2;EINVAL:Unicode placeholders") {
 		t.Fatalf("replies = %q", got)
 	}
 	ev := r.s.Events()

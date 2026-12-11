@@ -8,6 +8,10 @@
 //	                                              connect to a host (a BBS) instead
 //	agentterm replay [--at SECONDS] [--shot FILE] CAST
 //	                                              replay a --record cast
+//	agentterm replay --fps N --capture DIR [--from S] [--at S] CAST
+//	                                              capture a cast's animation as frames
+//	agentterm diff BEFORE AFTER [--out PATH] [--tolerance N]
+//	                                              compare two PNGs or capture directories
 //	agentterm keys                                list key names
 //
 // Flags: --cols, --rows, --cell WxH, --profile kitty|kitty-silent|ansi|plain,
@@ -57,6 +61,10 @@ usage:
                                                   drive a remote host (a BBS) over SSH instead
   agentterm replay [--at SECONDS] [--shot FILE] [--every SECONDS --out DIR] CAST
                                                   replay a --record cast: screen text and PNGs
+  agentterm replay --fps N --capture DIR [--from SECONDS] [--at SECONDS] CAST
+                                                  capture frames, a contact sheet and a GIF
+  agentterm diff BEFORE AFTER [--out PATH] [--tolerance N]
+                                                  compare two PNGs or two capture directories
   agentterm conformance list|show NAME|render NAME PNG|render-all DIR
                                                   test patterns to compare with a real terminal
   agentterm keys                                  list key names for keys tools and scripts
@@ -166,6 +174,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return replay(args[1:], stdout, stderr)
 	case "conformance":
 		return conform(args[1:], stdin, stdout, stderr)
+	case "diff":
+		return diffCmd(args[1:], stdout, stderr)
 	case "mcp", "run":
 	default:
 		fmt.Fprintf(stderr, "agentterm: unknown command %q (mcp, run, replay or keys)\n", args[0])
@@ -328,6 +338,9 @@ func replay(args []string, stdout, stderr io.Writer) int {
 	every := fs.Float64("every", 0, "save a PNG every SECONDS into --out")
 	out := fs.String("out", ".", "directory for --every PNGs")
 	quiet := fs.Bool("quiet", false, "do not print the screen text")
+	fps := fs.Float64("fps", 0, "with --capture: frames per second")
+	captureDir := fs.String("capture", "", "write a capture (frames, contact sheet, GIF, manifest) from --from to --at into DIR")
+	from := fs.Float64("from", 0, "with --capture: start time in seconds")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -369,6 +382,12 @@ func replay(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "saved %s at %.3fs\n", path, p.Time())
 		return nil
+	}
+	if *captureDir != "" {
+		if err := replayCapture(p, *captureDir, *fps, *from, *at, stderr); err != nil {
+			fmt.Fprintln(stderr, "agentterm:", err)
+			return 1
+		}
 	}
 	if *every > 0 {
 		for i, t := 0, 0.0; t <= *at+*every/2; i, t = i+1, t+*every {

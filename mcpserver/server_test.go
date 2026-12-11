@@ -69,6 +69,18 @@ func helper() {
 		case 'q', 'Q':
 			fmt.Print("\r\nBye!\r\n")
 			return
+		case 'a', 'A':
+			// Animate the picture: a green frame, then loop at 10 fps.
+			green := image.NewNRGBA(image.Rect(0, 0, 20, 20))
+			for i := range green.Pix {
+				green.Pix[i] = 0
+				if i%4 == 1 || i%4 == 3 {
+					green.Pix[i] = 255
+				}
+			}
+			var b bytes.Buffer
+			_ = png.Encode(&b, green)
+			fmt.Print(bbskitty.SetFrameGap(9, 1, 100) + bbskitty.AddFrame(9, 100, b.Bytes()) + bbskitty.Animate(9, bbskitty.AnimationLoop, 0))
 		case 0x1b:
 			fmt.Print("[mouse]")
 		}
@@ -132,7 +144,7 @@ func TestPlayThroughMCP(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if got := strings.Join(names, " "); got != "graphics_log inspect keys mouse resize screen screenshot start stop type wait_for" {
+	if got := strings.Join(names, " "); got != "capture diff_images graphics_log inspect keys mouse resize screen screenshot start stop type wait_for" {
 		t.Fatalf("tools = %s", got)
 	}
 
