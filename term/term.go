@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pridkett/agentterm/audio"
 	"github.com/pridkett/agentterm/capture"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/kitty"
@@ -91,6 +92,13 @@ type Options struct {
 	ReplyDelay time.Duration
 	// Transport, if set, is used instead of starting Argv locally (SSH).
 	Transport session.Transport
+	// Audio is how the terminal answers a program that asks whether it
+	// plays sound (the Terminal Audio Protocol); default audio.Off. The
+	// program's audio commands are captured in every mode; see Audio.
+	Audio audio.Mode
+	// AudioNames are directories of sound files, so captured sounds are
+	// reported by file name instead of hash.
+	AudioNames []string
 }
 
 // Recorder hears what a Terminal sends to its program.
@@ -104,19 +112,22 @@ type Terminal struct {
 	opts  Options
 	sess  *session.Session
 	store *kitty.Store
-	mu    sync.Mutex // guards placed
+	audio *audio.Store // used with the session locked
+	mu    sync.Mutex   // guards placed
 	// placed counts placements made, so waits can notice new images.
 	placed int
 }
 
-// graphics adapts the store to the session, counting new placements and
-// honoring the profile.
+// graphics adapts the image and audio stores to the session, counting new
+// placements and honoring the profile. A silent terminal ignores graphics
+// commands; audio is separate from the profile.
 type graphics struct {
 	t      *Terminal
 	silent bool
 }
 
 func (g graphics) APC(vt *vt.Terminal, data []byte) {
+	g.t.audio.APC(vt.Reply, data)
 	if g.silent {
 		return
 	}
@@ -132,7 +143,12 @@ func (g graphics) APC(vt *vt.Terminal, data []byte) {
 }
 
 func (g graphics) Scroll(alt bool, top, bottom, n int) { g.t.store.Scroll(alt, top, bottom, n) }
-func (g graphics) Clear(alt, both bool)                { g.t.store.Clear(alt, both) }
+func (g graphics) Clear(alt, both bool) {
+	g.t.store.Clear(alt, both)
+	if both { // a terminal reset
+		g.t.audio.Reset()
+	}
+}
 
 // Start runs a program (or attaches opts.Transport) in a new terminal.
 func Start(opts Options) (*Terminal, error) {
@@ -151,7 +167,14 @@ func Start(opts Options) (*Terminal, error) {
 	if len(opts.Argv) == 0 && opts.Transport == nil {
 		return nil, ErrNoProgram
 	}
-	t := &Terminal{opts: opts, store: kitty.NewStore(kitty.Limits{})}
+	if err := opts.Audio.Valid(); err != nil {
+		return nil, err
+	}
+	names, err := audio.LoadNames(opts.AudioNames...)
+	if err != nil {
+		return nil, err
+	}
+	t := &Terminal{opts: opts, store: kitty.NewStore(kitty.Limits{}), audio: audio.NewStore(opts.Audio, names)}
 	cfg := session.Config{
 		Argv: opts.Argv, Dir: opts.Dir, Cols: opts.Cols, Rows: opts.Rows,
 		CellSize: opts.CellSize, Output: opts.Output, ReplyDelay: opts.ReplyDelay,
@@ -160,11 +183,8 @@ func Start(opts Options) (*Terminal, error) {
 		return nil, err
 	}
 	cfg.Term = opts.Profile.Term()
-	if opts.Profile == Kitty || opts.Profile == KittySilent {
-		cfg.Graphics = graphics{t: t, silent: opts.Profile == KittySilent}
-	}
+	cfg.Graphics = graphics{t: t, silent: opts.Profile != Kitty}
 	cfg.Env = append(opts.Profile.Env(), opts.Env...)
-	var err error
 	if opts.Transport != nil {
 		t.sess, err = session.Attach(opts.Transport, cfg)
 	} else {
@@ -261,10 +281,14 @@ func (t *Terminal) write(p []byte) (int, error) {
 }
 
 // Cond is what to wait for. Images waits for that many new image
-// placements after the call starts.
+// placements after the call starts. Sound waits for a sound that fits the
+// pattern (see audio.Event.Matches) and started after audio event SoundAfter,
+// which may be before the call; AudioSeq gives the current event.
 type Cond struct {
 	session.Cond
-	Images int
+	Images     int
+	Sound      string
+	SoundAfter int
 }
 
 // Wait blocks until a condition is met or ctx ends. Screen text has no
@@ -277,6 +301,7 @@ func (t *Terminal) Wait(ctx context.Context, c Cond) (session.Result, error) {
 	if trimmed := strings.TrimRight(c.Gone, " "); trimmed != "" {
 		c.Gone = trimmed
 	}
+	matched := "predicate"
 	if c.Images > 0 {
 		t.mu.Lock()
 		target := t.placed + c.Images
@@ -286,12 +311,32 @@ func (t *Terminal) Wait(ctx context.Context, c Cond) (session.Result, error) {
 			t.mu.Lock()
 			done := t.placed >= target
 			t.mu.Unlock()
+			if done {
+				matched = "images"
+			}
 			return done || pred != nil && pred(v)
 		}
 	}
+	var sound string
+	if c.Sound != "" {
+		if err := t.Audio().CheckPattern(c.Sound); err != nil {
+			return session.Result{}, err
+		}
+		pred := c.Predicate
+		c.Predicate = func(v *vt.Terminal) bool {
+			if plays := t.audio.Plays(c.SoundAfter, c.Sound); len(plays) > 0 {
+				matched, sound = "sound", plays[0].String()
+				return true
+			}
+			return pred != nil && pred(v)
+		}
+	}
 	res, err := t.sess.WaitFor(ctx, c.Cond)
-	if err == nil && c.Images > 0 && res.Matched == "predicate" {
-		res.Matched = "images"
+	if err == nil && res.Matched == "predicate" {
+		res.Matched = matched
+		if matched == "sound" {
+			res.Match = sound
+		}
 	}
 	return res, err
 }
@@ -507,13 +552,27 @@ func (t *Terminal) Graphics() (events []kitty.Event, errs int) {
 	return
 }
 
+// Audio returns what the program has done with sound: every audio command,
+// the clips it uploaded, and what plays now.
+func (t *Terminal) Audio() (r audio.Report) {
+	t.sess.Do(func(*vt.Terminal) { r = t.audio.Report() })
+	return
+}
+
+// AudioSeq returns the number of the last audio event, to find the sounds
+// that play after this moment.
+func (t *Terminal) AudioSeq() (n int) {
+	t.sess.Do(func(*vt.Terminal) { n = t.audio.Seq() })
+	return
+}
+
 // ErrNoProgram is returned when Options has neither Argv nor Transport.
 var ErrNoProgram = errors.New("term: no program to run")
 
-// SetClock sets the clock Kitty animations play on; nil restores the wall
-// clock. A replay sets it to the recording's time.
+// SetClock sets the clock Kitty animations play on and audio events are
+// stamped with; nil restores the wall clock. A replay sets it to the recording's time.
 func (t *Terminal) SetClock(now func() time.Time) {
-	t.sess.Do(func(*vt.Terminal) { t.store.SetClock(now) })
+	t.sess.Do(func(*vt.Terminal) { t.store.SetClock(now); t.audio.SetClock(now) })
 }
 
 // CaptureSource renders the screen for capture.Record, with Kitty

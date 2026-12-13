@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pridkett/agentterm/audio"
 	"github.com/pridkett/agentterm/session"
 	"github.com/pridkett/agentterm/term"
 )
@@ -69,6 +70,9 @@ func NewPlayer(h Header, events []Event, o term.Options) (*Player, error) {
 		o.CellSize = image.Pt(h.AgentTerm.CellWidth, h.AgentTerm.CellHeight)
 		if o.Profile == "" && h.AgentTerm.Profile != "" {
 			o.Profile = term.Profile(h.AgentTerm.Profile)
+		}
+		if o.Audio == "" {
+			o.Audio = audio.Mode(h.AgentTerm.Audio)
 		}
 	}
 	t, err := term.Start(o)

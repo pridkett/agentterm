@@ -24,11 +24,26 @@
 //	screen                    # print the screen text
 //	shot out.png [c r w h]    # save a PNG, optionally cropped to cells
 //	log                       # print the Kitty graphics log
+//	audio-mark                # later sound checks ignore sounds before this
+//	wait-sound move           # wait for a sound played since the mark, then
+//	                          # move the mark past it
+//	expect-sound move         # fail unless the sound played since the mark
+//	reject-sound error        # fail if the sound played since the mark
+//	expect-music grid         # fail unless this plays on the music bus now
+//	                          # (none: the music bus is silent)
+//	reject-audio-errors       # fail if the terminal refused an audio command
+//	audio-log [json]          # print every audio command, or the full report
+//	audio-save dir            # save the clips (.ogg, .wav) and audio.json
 //	inspect [c r w h]         # print colors and attributes as styled runs
 //	capture dir [fps=10] [for=2s] [virtual] [keys=a,enter] [baseline=dir] [max-diff=0.5]
 //	                          # record frames, a contact sheet, a GIF and a
 //	                          # manifest; with baseline, fail if any frame
 //	                          # differs by more than max-diff percent
+//
+// A sound is a file name from the terminal's AudioNames (without extension),
+// any, bus:effects, bus:music, or sha:HASH (at least 8 digits). The mark
+// starts at the beginning of the run. Programs that ask whether the terminal
+// plays sound stay silent unless its Audio option is clips or mix.
 package script
 
 import (
@@ -57,6 +72,8 @@ type Runner struct {
 	Dir     string    // where relative screenshot paths go
 	Timeout time.Duration
 	Settle  time.Duration
+
+	audioMark int // sound checks look at audio events after this one
 }
 
 // Error is a script failure at a line.
@@ -299,6 +316,8 @@ func (r *Runner) step(ctx context.Context, line string) error {
 		}
 	case "capture":
 		return r.capture(ctx, fields)
+	case "audio-mark", "wait-sound", "expect-sound", "reject-sound", "expect-music", "reject-audio-errors", "audio-log", "audio-save":
+		return r.audio(ctx, cmd, fields)
 	default:
 		return fmt.Errorf("unknown command %q", cmd)
 	}

@@ -38,6 +38,7 @@ type Extra struct {
 	CellWidth  int    `json:"cell_width"`
 	CellHeight int    `json:"cell_height"`
 	Profile    string `json:"profile,omitempty"`
+	Audio      string `json:"audio,omitempty"` // how audio queries were answered
 }
 
 // Event is one line after the header.
