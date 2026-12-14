@@ -6,6 +6,7 @@ agent:
 - resize the window or change the cell size
 - wait for the screen
 - take PNG screenshots that include Kitty graphics
+- check which sounds played, and save them
 
 It works over MCP or from a script. No GUI terminal, browser or
 screen-recording permission is needed.
@@ -42,12 +43,13 @@ The MCP tools:
 | `keys` / `type` | send input, then return the screen once output is quiet |
 | `mouse` | click, press, release, drag, move or scroll at a cell (cells are numbered from 1) |
 | `resize` | change the window's cells and/or the cell size in pixels |
-| `wait_for` | wait for text, a regex, text gone, quiet, N new images, or exit |
+| `wait_for` | wait for text, a regex, text gone, quiet, N new images, a sound, or exit |
 | `screenshot` | PNG with Kitty images; crop to cells or scale; JSON state; `diff_previous` shows what changed since the last one |
 | `capture` | record frames at a set fps (optionally pressing keys to start the animation): contact sheet, per-frame diffs, GIF, manifest; `baseline` diffs against an earlier capture |
 | `diff_images` | compare two PNGs, two captures, or a PNG with the screen now; returns changed regions and a highlight image |
 | `screen` | text and state without a picture |
 | `graphics_log` | every Kitty graphics command and how it was answered |
+| `audio_log` | every sound and audio command, with bus, volume and timing; optionally saves the clips |
 | `stop` | hang up and report the exit |
 
 ## Connect to a BBS (SSH)
@@ -138,6 +140,20 @@ agentterm replay --fps 10 --capture frames --from 3 --at 6 session.cast
 agentterm diff run1 run2 --out diffs
 ```
 
+## Capture audio
+
+Programs that play sound with the Terminal Audio Protocol can be tested too.
+`--audio mix` answers their query for sound support, and `--audio-names`
+gives each sound its file's name. Sounds are captured, not played. See
+[docs/audio-capture.md](docs/audio-capture.md).
+
+```sh
+# in a script: wait-sound move, expect-music grid, reject-audio-errors, ...
+agentterm run --audio mix --audio-names sounds/ --audio-out clips --script play.txt -- mydoor
+# from a recording: list the sounds, fail unless one played
+agentterm audio --names sounds/ --expect login session.cast
+```
+
 ## Profiles
 
 | profile | TERM | graphics |
@@ -199,6 +215,7 @@ square; the diagonals ╱╲╳ and CJK use a fallback box.
 | `vt` | Terminal emulator: text grid, cursor, modes, scrolling, replies |
 | `kitty` | Kitty graphics protocol: image store, placements, replies |
 | `render` | Composes the screen and images into a PNG |
+| `audio` | Terminal Audio Protocol capture: clips, sound events, saved files |
 | `input` | Encodes keys, text and mouse events for the program's modes |
 | `session` | Runs a program in a PTY (or attaches a transport) with wait conditions |
 | `sshconn` | SSH transport: PTY with pixel size, env, window changes, host keys |

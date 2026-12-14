@@ -10,13 +10,16 @@
 //	                                              replay a --record cast
 //	agentterm replay --fps N --capture DIR [--from S] [--at S] CAST
 //	                                              capture a cast's animation as frames
+//	agentterm audio [--json] [--names DIR] [--out DIR] [--expect SOUND] CAST
+//	                                              report the sounds in a cast
 //	agentterm diff BEFORE AFTER [--out PATH] [--tolerance N]
 //	                                              compare two PNGs or capture directories
 //	agentterm keys                                list key names
 //
 // Flags: --cols, --rows, --cell WxH, --profile kitty|kitty-silent|ansi|plain,
 // --env KEY=VALUE (repeatable), --dir, --font DIR (regular.ttf, bold.ttf,
-// italic.ttf, bolditalic.ttf), --settle, --timeout.
+// italic.ttf, bolditalic.ttf), --settle, --timeout, --audio off|clips|mix,
+// --audio-names DIR (repeatable), --audio-out DIR.
 package main
 
 import (
@@ -33,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pridkett/agentterm/audio"
 	"github.com/pridkett/agentterm/conformance"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/liveview"
@@ -63,6 +67,9 @@ usage:
                                                   replay a --record cast: screen text and PNGs
   agentterm replay --fps N --capture DIR [--from SECONDS] [--at SECONDS] CAST
                                                   capture frames, a contact sheet and a GIF
+  agentterm audio [--json] [--names DIR] [--out DIR] [--expect SOUND] CAST
+                                                  report the sounds in a --record cast and save
+                                                  the clips (agentterm audio --help for more)
   agentterm diff BEFORE AFTER [--out PATH] [--tolerance N]
                                                   compare two PNGs or two capture directories
   agentterm conformance list|show NAME|render NAME PNG|render-all DIR
@@ -103,6 +110,9 @@ type common struct {
 	replyDelay  time.Duration
 	view        string
 	viewPublic  bool
+	audio       string
+	audioNames  stringList
+	audioOut    string
 }
 
 func newFlags(name string, stderr io.Writer) *common {
@@ -128,11 +138,14 @@ func newFlags(name string, stderr io.Writer) *common {
 	c.fs.StringVar(&c.view, "view", "", "serve a live, read-only view of the screen at this address (e.g. 127.0.0.1:7681)")
 	c.fs.BoolVar(&c.viewPublic, "view-public", false, "allow --view on a non-loopback address")
 	c.fs.StringVar(&c.record, "record", "", "record each start as an asciicast v2 file (FILE, FILE-2, ...)")
+	c.fs.StringVar(&c.audio, "audio", "off", "answer a program that asks whether the terminal plays sound: off (never), clips (effects) or mix (effects and music); audio is captured, not played, in every mode")
+	c.fs.Var(&c.audioNames, "audio-names", "directory of the program's sound files, to report sounds by file name (repeatable)")
 	if name == "mcp" {
 		c.fs.BoolVar(&c.open, "open", false, "let the start tool run any command")
 	}
 	if name == "run" {
 		c.fs.StringVar(&c.script, "script", "-", "script file, - for stdin")
+		c.fs.StringVar(&c.audioOut, "audio-out", "", "directory for the captured sound clips and audio.json, written when the script ends, even if it fails")
 		c.fs.StringVar(&c.shotsDir, "out", "", "directory for screenshots (default: the script's)")
 	}
 	return c
@@ -144,7 +157,11 @@ func (c *common) options(argv []string) (term.Options, error) {
 		return term.Options{}, fmt.Errorf("--cell wants WxH, like 10x20")
 	}
 	o := term.Options{Argv: argv, Dir: c.dir, Env: c.env, Cols: c.cols, Rows: c.rows,
-		CellSize: image.Pt(w, h), Profile: term.Profile(c.profile), ReplyDelay: c.replyDelay}
+		CellSize: image.Pt(w, h), Profile: term.Profile(c.profile), ReplyDelay: c.replyDelay,
+		Audio: audio.Mode(c.audio), AudioNames: c.audioNames}
+	if err := o.Audio.Valid(); err != nil {
+		return o, fmt.Errorf("--audio: %w", err)
+	}
 	if c.fonts != "" {
 		f, err := render.LoadFonts(filepath.Join(c.fonts, "regular.ttf"), filepath.Join(c.fonts, "bold.ttf"),
 			filepath.Join(c.fonts, "italic.ttf"), filepath.Join(c.fonts, "bolditalic.ttf"))
@@ -174,11 +191,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return replay(args[1:], stdout, stderr)
 	case "conformance":
 		return conform(args[1:], stdin, stdout, stderr)
+	case "audio":
+		return audioCmd(args[1:], stdout, stderr)
 	case "diff":
 		return diffCmd(args[1:], stdout, stderr)
 	case "mcp", "run":
 	default:
-		fmt.Fprintf(stderr, "agentterm: unknown command %q (mcp, run, replay or keys)\n", args[0])
+		fmt.Fprintf(stderr, "agentterm: unknown command %q (mcp, run, replay, audio, diff, conformance or keys)\n", args[0])
 		return 2
 	}
 	c := newFlags(args[0], stderr)
@@ -286,11 +305,20 @@ func runScript(ctx context.Context, c *common, o term.Options, starter func(term
 		return 2
 	}
 	r := &script.Runner{T: t, Out: stdout, Dir: dir, Timeout: c.timeout, Settle: c.settle}
+	code := 0
 	if err := r.Run(ctx, src); err != nil {
 		fmt.Fprintln(stderr, "agentterm:", err)
-		return 1
+		code = 1
 	}
-	return 0
+	if c.audioOut != "" {
+		rep := t.Audio()
+		if err := rep.Save(c.audioOut); err != nil {
+			fmt.Fprintln(stderr, "agentterm:", err)
+			return 1
+		}
+		fmt.Fprintf(stderr, "saved %d sound clip(s) and %s\n", len(rep.Clips), filepath.Join(c.audioOut, audio.ManifestFile))
+	}
+	return code
 }
 
 // recording wraps a starter so each start writes its own cast: path for the
@@ -314,7 +342,7 @@ func recording(start func(term.Options) (*term.Terminal, error), path, profile s
 		}
 		rec, err := record.New(f, record.Header{Width: o.Cols, Height: o.Rows, Command: strings.Join(o.Argv, " "),
 			Env:       map[string]string{"TERM": term.Profile(p).Term()},
-			AgentTerm: &record.Extra{CellWidth: o.CellSize.X, CellHeight: o.CellSize.Y, Profile: p}})
+			AgentTerm: &record.Extra{CellWidth: o.CellSize.X, CellHeight: o.CellSize.Y, Profile: p, Audio: string(o.Audio)}})
 		if err != nil {
 			f.Close()
 			return nil, err

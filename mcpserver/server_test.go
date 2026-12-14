@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	bbskitty "github.com/pridkett/bbs-common/kitty"
+	"github.com/pridkett/bbs-common/tap"
 	"golang.org/x/term"
 
 	agentterm "github.com/pridkett/agentterm/term"
@@ -28,6 +29,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// beep is the PCM clip the helper's S key plays.
+const beep = "\x00\x10\x00\x20\x00\x10\x00\x00"
+
 // helper is a tiny menu program: it draws a picture when the terminal
 // answers the Kitty probe, enables mouse reporting, and reacts to keys.
 func helper() {
@@ -37,7 +41,7 @@ func helper() {
 	}
 	defer term.Restore(0, old)
 	in := bufio.NewReader(os.Stdin)
-	fmt.Print(bbskitty.Query(31) + "\x1b[6n")
+	fmt.Print(bbskitty.Query(31) + "\x1b_Aa=q\x1b\\\x1b[6n")
 	var reply []byte
 	for !bytes.HasSuffix(reply, []byte("R")) {
 		b, err := in.ReadByte()
@@ -46,7 +50,8 @@ func helper() {
 		}
 		reply = append(reply, b)
 	}
-	if bytes.Contains(reply, []byte(";OK")) {
+	sound := bytes.Contains(reply, []byte("\x1b_Aa=q;OK"))
+	if bytes.Contains(reply, []byte("\x1b_Gi=31;OK")) {
 		img := image.NewNRGBA(image.Rect(0, 0, 20, 20))
 		for i := range img.Pix {
 			img.Pix[i] = 255
@@ -66,6 +71,12 @@ func helper() {
 		switch b {
 		case 'p', 'P':
 			fmt.Print("\x1b[2J\x1b[HYou walk into the forest.\r\n> ")
+		case 's', 'S':
+			if sound {
+				fmt.Print(tap.Upload(77, tap.Clip{Format: tap.PCM, SampleRate: 48000, Channels: 1, Data: []byte(beep)}) + tap.Play(77))
+			}
+		case 'x', 'X':
+			fmt.Print(tap.Play(404))
 		case 'q', 'Q':
 			fmt.Print("\r\nBye!\r\n")
 			return
@@ -144,7 +155,7 @@ func TestPlayThroughMCP(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if got := strings.Join(names, " "); got != "capture diff_images graphics_log inspect keys mouse resize screen screenshot start stop type wait_for" {
+	if got := strings.Join(names, " "); got != "audio_log capture diff_images graphics_log inspect keys mouse resize screen screenshot start stop type wait_for" {
 		t.Fatalf("tools = %s", got)
 	}
 

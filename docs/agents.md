@@ -82,6 +82,12 @@ Looking:
 - `screenshot` with `diff_previous: true` shows exactly what an action
   changed, which is useful when a redraw should touch only one region.
 
+Listening:
+- For a program with sound, `start` with `audio: "mix"` and `audio_names`
+  set to its sound directories. Each result then lists the sounds since your
+  last input. Use `wait_for` with `sound` to wait for one, and `audio_log`
+  for volumes, timing, errors and (with `out_dir`) the clips themselves.
+
 Acting and waiting:
 - `keys` takes names: enter, esc, tab, up, f1, ctrl+c, a single character.
   `type` sends text (`enter: true` to submit). `mouse` takes `col`/`row`
@@ -180,7 +186,8 @@ Commands: `wait`, `wait-regex`, `wait-gone`, `wait-images N`,
 `wait-quiet DUR`, `wait-exit`, `timeout DUR`, `keys`, `type`, `line`,
 `paste`, `click COL ROW`, `mouse BUTTON ACTION COL ROW`, `resize COLS ROWS`,
 `cell W H`, `settle`, `sleep`, `expect`, `reject`, `screen`,
-`shot FILE [c r w h]`, `inspect [c r w h]`, `log`. The run fails with the
+`shot FILE [c r w h]`, `inspect [c r w h]`, `log`, and the sound checks in
+[audio-capture.md](audio-capture.md). The run fails with the
 line number and the screen text if a wait times out or an `expect` fails.
 
 `--record session.cast` saves the session. `agentterm replay --at 5 --shot

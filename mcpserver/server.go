@@ -23,6 +23,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/pridkett/agentterm/audio"
 	"github.com/pridkett/agentterm/capture"
 	"github.com/pridkett/agentterm/input"
 	"github.com/pridkett/agentterm/session"
@@ -55,6 +56,9 @@ type Server struct {
 	// the previous capture's directory, for baseline previous.
 	lastShot    image.Image
 	lastCapture string
+	// soundMark is the audio event before the last input, so results and
+	// wait_for report the sounds that input caused.
+	soundMark int
 }
 
 // New builds a server and registers its tools.
@@ -112,7 +116,8 @@ func (s *Server) instructions() string {
 		what = "`" + strings.Join(d.Argv, " ") + "`"
 	}
 	return fmt.Sprintf(`agentterm is a terminal emulator for agents. It runs %s in a %dx%d terminal with the %q profile (Kitty graphics are answered and drawn when the profile is kitty).
-Start with the start tool; keys, type and mouse return the screen text after the program settles, and screenshot returns a PNG of what a person would see, images included. Cells are numbered from 1. Use wait_for rather than sleeping, graphics_log to see the Kitty graphics commands the program sent and how each was answered, and capture to record animation as timed frames (with keys to start it, and a baseline to compare against an earlier run). screenshot with diff_previous, and diff_images, show what changed between two pictures.`,
+Start with the start tool; keys, type and mouse return the screen text after the program settles, and screenshot returns a PNG of what a person would see, images included. Cells are numbered from 1. Use wait_for rather than sleeping, graphics_log to see the Kitty graphics commands the program sent and how each was answered, and capture to record animation as timed frames (with keys to start it, and a baseline to compare against an earlier run). screenshot with diff_previous, and diff_images, show what changed between two pictures.
+Sound is captured, never played: results list the sounds that started since your last input, wait_for takes sound, and audio_log shows every audio command and saves the clips. Start with audio "mix" so a program that asks for sound support gets it, and audio_names so sounds have names.`,
 		what, max(d.Cols, 1), max(d.Rows, 1), string(orDefault(d.Profile, term.Kitty)))
 }
 
@@ -158,6 +163,8 @@ type startIn struct {
 	Profile    string   `json:"profile,omitempty" jsonschema:"kitty, kitty-silent (claims kitty, never answers graphics), ansi or plain"`
 	Env        []string `json:"env,omitempty" jsonschema:"extra KEY=VALUE environment entries"`
 	ReplyDelay int      `json:"reply_delay_ms,omitempty" jsonschema:"answer the program's terminal queries this many ms late, like a slow or remote terminal, to test probe timeouts"`
+	Audio      string   `json:"audio,omitempty" jsonschema:"how to answer a program that asks whether the terminal plays sound (Terminal Audio Protocol): off (never answer), clips (effects only) or mix (effects and music). Audio commands are captured in every mode"`
+	AudioNames []string `json:"audio_names,omitempty" jsonschema:"directories of the program's sound files (.ogg, .opus, .s16le, .pcm, .raw); a sound with the same bytes is reported by file name instead of hash"`
 	WaitFor    string   `json:"wait_for,omitempty" jsonschema:"text to wait for before returning"`
 	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"how long to wait for wait_for (default 10000)"`
 	Screenshot bool     `json:"screenshot,omitempty" jsonschema:"also return a PNG"`
@@ -210,6 +217,7 @@ type waitIn struct {
 	Gone       string `json:"gone,omitempty" jsonschema:"substring to disappear"`
 	QuietMS    int    `json:"quiet_ms,omitempty" jsonschema:"no output for this long"`
 	Images     int    `json:"images,omitempty" jsonschema:"this many new Kitty image placements"`
+	Sound      string `json:"sound,omitempty" jsonschema:"a sound started since your last keys, type, mouse or start call: its file name from audio_names, any, bus:effects, bus:music, or sha:HASH"`
 	Exit       bool   `json:"exit,omitempty" jsonschema:"the program exits"`
 	TimeoutMS  int    `json:"timeout_ms,omitempty" jsonschema:"give up after this long (default 10000)"`
 	Screenshot bool   `json:"screenshot,omitempty" jsonschema:"also return a PNG"`
@@ -251,6 +259,7 @@ func (s *Server) register() {
 			if len(in.Keys) == 0 {
 				return nil, errors.New("keys is empty; " + input.KeyHelp)
 			}
+			s.markSound(t)
 			if err := t.Keys(in.Keys...); err != nil {
 				return nil, err
 			}
@@ -262,6 +271,7 @@ func (s *Server) register() {
 			if err != nil {
 				return nil, err
 			}
+			s.markSound(t)
 			if err := t.Type(in.Text, in.Paste); err != nil {
 				return nil, err
 			}
@@ -274,7 +284,7 @@ func (s *Server) register() {
 		})
 	addTool(s, "mouse", "Click, press, release, move, drag or scroll at a cell. Fails if the program has not turned on mouse reporting.", false, s.mouse)
 	addTool(s, "resize", "Resize the window in cells and/or change the cell size in pixels, then return the screen.", false, s.resize)
-	addTool(s, "wait_for", "Wait until any given condition holds: text appears, regex matches, text is gone, output is quiet, N images are placed, or the program exits.", true, s.waitFor)
+	addTool(s, "wait_for", "Wait until any given condition holds: text appears, regex matches, text is gone, output is quiet, N images are placed, a sound plays, or the program exits.", true, s.waitFor)
 	addTool(s, "screenshot", "Return a PNG of the terminal as a person would see it, Kitty images included, plus its text and state. Crop to cells or scale to save tokens.", true, s.screenshot)
 	addTool(s, "screen", "Return the screen text and terminal state (cursor, modes, mouse mode, placed images) without a picture.", true,
 		func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
@@ -286,6 +296,7 @@ func (s *Server) register() {
 		})
 	addTool(s, "inspect", "Report the exact colors and attributes of a region as runs of same-styled text (palette index or #rrggbb, plus the color drawn), and which images cover it. Use it to check styling that a screenshot only suggests.", true, s.inspect)
 	addTool(s, "graphics_log", "List the Kitty graphics commands the program sent and how each was answered, newest last.", true, s.graphicsLog)
+	addTool(s, "audio_log", "List the sounds the program played and every audio command (Terminal Audio Protocol), with bus, volume, loops, timing and how each was answered, plus what plays now. Optionally save the clips to files.", false, s.audioLog)
 	s.registerCapture()
 	addTool(s, "stop", "Hang up the program and report how it ended.", false,
 		func(ctx context.Context, _ struct{}) (*mcp.CallToolResult, error) {
@@ -340,13 +351,22 @@ func (s *Server) start(ctx context.Context, in startIn) (*mcp.CallToolResult, er
 	if in.ReplyDelay > 0 {
 		o.ReplyDelay = time.Duration(in.ReplyDelay) * time.Millisecond
 	}
+	if in.Audio != "" {
+		o.Audio = audio.Mode(in.Audio)
+	}
+	if err := o.Audio.Valid(); err != nil {
+		return nil, err
+	}
+	if len(in.AudioNames) > 0 {
+		o.AudioNames = in.AudioNames
+	}
 	s.Close()
 	t, err := s.opts.Starter(o)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
-	s.t = t
+	s.t, s.soundMark = t, 0
 	s.mu.Unlock()
 	if in.WaitFor != "" {
 		wctx, cancel := withTimeout(ctx, in.TimeoutMS)
@@ -385,6 +405,7 @@ func (s *Server) mouse(ctx context.Context, in mouseIn) (*mcp.CallToolResult, er
 	default:
 		return nil, fmt.Errorf("unknown button %q (left, middle or right)", in.Button)
 	}
+	s.markSound(t)
 	switch in.Action {
 	case "", "click":
 		if in.Shift || in.Alt || in.Ctrl || in.PixelX != 0 || in.PixelY != 0 {
@@ -456,13 +477,16 @@ func (s *Server) waitFor(ctx context.Context, in waitIn) (*mcp.CallToolResult, e
 		return nil, err
 	}
 	c := term.Cond{Cond: session.Cond{Text: in.Text, Regex: in.Regex, Gone: in.Gone,
-		Quiet: time.Duration(in.QuietMS) * time.Millisecond, Exit: in.Exit}, Images: in.Images}
-	if c.Text == "" && c.Regex == "" && c.Gone == "" && c.Quiet == 0 && !c.Exit && c.Images == 0 {
-		return nil, errors.New("give at least one of text, regex, gone, quiet_ms, images or exit")
+		Quiet: time.Duration(in.QuietMS) * time.Millisecond, Exit: in.Exit}, Images: in.Images, Sound: in.Sound, SoundAfter: s.mark()}
+	if c.Text == "" && c.Regex == "" && c.Gone == "" && c.Quiet == 0 && !c.Exit && c.Images == 0 && c.Sound == "" {
+		return nil, errors.New("give at least one of text, regex, gone, quiet_ms, images, sound or exit")
 	}
 	wctx, cancel := withTimeout(ctx, in.TimeoutMS)
 	defer cancel()
 	r, err := t.Wait(wctx, c)
+	if err != nil && c.Sound != "" {
+		return nil, fmt.Errorf("%w\n%s since your last input", waitErr(err), t.Audio().Heard(c.SoundAfter))
+	}
 	if err != nil {
 		return nil, waitErr(err)
 	}
@@ -603,6 +627,18 @@ func (s *Server) resultSnap(t *term.Terminal, o term.SnapshotOptions, state bool
 	}
 	if snap.Title != "" {
 		fmt.Fprintf(&b, ", title %q", snap.Title)
+	}
+	rep := t.Audio()
+	for _, p := range rep.Playing {
+		if p.Bus == audio.Music {
+			fmt.Fprintf(&b, ", music %s at %d%%", p.Sound, p.Volume)
+		}
+	}
+	if mark := s.mark(); len(rep.Plays(mark, "any")) > 0 {
+		fmt.Fprintf(&b, "\n%s since your last input", rep.Heard(mark))
+	}
+	if rep.Errors > 0 {
+		fmt.Fprintf(&b, "\n%d audio command(s) refused (see audio_log)", rep.Errors)
 	}
 	if snap.Exited != nil {
 		if snap.Exited.Signal != "" {
