@@ -247,8 +247,13 @@ func (t *Terminal) Mouse(ev input.Mouse) error {
 
 // Click presses and releases a button at a zero-based cell.
 func (t *Terminal) Click(b input.Button, x, y int) error {
+	return t.MouseClick(input.Mouse{Button: b, X: x, Y: y})
+}
+
+// MouseClick sends a full click, preserving modifiers and pixel position.
+func (t *Terminal) MouseClick(ev input.Mouse) error {
 	m, cell := t.modes()
-	data, err := input.Click(b, x, y, m, cell)
+	data, err := ev.Click(m, cell)
 	if err != nil {
 		return err
 	}

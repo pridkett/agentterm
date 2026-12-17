@@ -14,7 +14,9 @@
 //	line Zoë                  # type the rest of the line, then Enter
 //	paste some text           # bracketed paste
 //	click 10 3                # left click at column 10, row 3 (from 1)
+//	click 10 3 ctrl           # Ctrl-click at the same cell
 //	mouse right press 10 3    # any button and action at a cell
+//	mouse left move 10 3 shift alt  # drag with modifiers
 //	resize 100 30             # cells
 //	cell 8 16                 # cell size in pixels
 //	settle                    # wait until output is quiet for a moment
@@ -179,15 +181,12 @@ func (r *Runner) step(ctx context.Context, line string) error {
 		return r.T.Keys("enter")
 	case "paste":
 		return r.T.Type(arg, true)
-	case "click":
-		x, y, err := cell(fields)
-		if err != nil {
-			return err
+	case "click", "mouse":
+		if cmd == "click" {
+			fields = append([]string{"left", "click"}, fields...)
 		}
-		return r.T.Click(input.Left, x, y)
-	case "mouse":
-		if err := need(4); err != nil {
-			return err
+		if len(fields) < 4 {
+			return fmt.Errorf("%s needs a column and row", cmd)
 		}
 		ev := input.Mouse{}
 		switch fields[0] {
@@ -206,7 +205,7 @@ func (r *Runner) step(ctx context.Context, line string) error {
 			return fmt.Errorf("unknown button %q", fields[0])
 		}
 		switch fields[1] {
-		case "press":
+		case "click", "press":
 		case "release":
 			ev.Action = input.Release
 		case "move":
@@ -215,8 +214,23 @@ func (r *Runner) step(ctx context.Context, line string) error {
 			return fmt.Errorf("unknown action %q", fields[1])
 		}
 		var err error
-		if ev.X, ev.Y, err = cell(fields[2:]); err != nil {
+		if ev.X, ev.Y, err = cell(fields[2:4]); err != nil {
 			return err
+		}
+		for _, mod := range fields[4:] {
+			switch strings.ToLower(mod) {
+			case "ctrl":
+				ev.Ctrl = true
+			case "shift":
+				ev.Shift = true
+			case "alt":
+				ev.Alt = true
+			default:
+				return fmt.Errorf("unknown mouse modifier %q", mod)
+			}
+		}
+		if fields[1] == "click" {
+			return r.T.MouseClick(ev)
 		}
 		return r.T.Mouse(ev)
 	case "resize":

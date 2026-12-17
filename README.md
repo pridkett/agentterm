@@ -93,6 +93,12 @@ expect Day 0
 log
 ```
 
+Append `ctrl`, `shift` or `alt` to a click or mouse command. For example,
+`click 10 3 ctrl` holds Ctrl through both press and release. Use
+`mouse right click 10 3 shift alt` for a modified right click. For a drag,
+repeat the modifiers on each `press`, `move` and `release` command.
+The program must have enabled the corresponding mouse reports.
+
 See `go doc github.com/pridkett/agentterm/script` for every command, and run
 `agentterm keys` for the key names.
 

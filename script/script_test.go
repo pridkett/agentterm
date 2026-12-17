@@ -77,6 +77,8 @@ func TestScriptFailures(t *testing.T) {
 		{"frobnicate", `unknown command "frobnicate"`},
 		{"keys entr", "did you mean enter"},
 		{"click 0 1", "positive numbers"},
+		{"click 1 2 ctl", `unknown mouse modifier "ctl"`},
+		{"mouse left move 1 2 meta", `unknown mouse modifier "meta"`},
 		{"mouse left squeeze 1 1", `unknown action "squeeze"`},
 	} {
 		r := &Runner{T: start(t)}
@@ -120,5 +122,34 @@ inspect 1 1 4 1
 	}
 	if !strings.Contains(out.String(), "0 graphics commands") || !strings.Contains(out.String(), `row 1 col 1-4 fg=default(#d0d0d0) bg=default(#000000)  "MENU"`) {
 		t.Fatalf("log: %s", out.String())
+	}
+}
+
+// Check the reports received by a program with SGR mouse tracking. A
+// modified click must carry the same bits on press and release. The
+// next ordinary click must not inherit them.
+func TestScriptMouseModifiers(t *testing.T) {
+	const read = `stty -echo
+printf '\033[?1003h\033[?1006hready'
+IFS= read -r line
+want=$(printf '\033[<16;10;3M\033[<16;10;3m\033[<14;7;5M\033[<14;7;5m\033[<48;6;4M\033[<0;1;1M\033[<0;1;1m')
+if [ "$line" = "$want" ]; then echo matched; else echo mismatch; fi`
+	tm, err := term.Start(term.Options{Argv: []string{"/bin/sh", "-c", read}, Cols: 30, Rows: 6, Profile: term.ANSI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+	r := Runner{T: tm}
+	if err := r.Run(t.Context(), strings.NewReader(`
+wait ready
+click 10 3 ctrl
+mouse right click 7 5 shift alt
+mouse left move 6 4 ctrl
+click 1 1
+keys enter
+wait-exit
+expect matched
+`)); err != nil {
+		t.Fatal(err)
 	}
 }

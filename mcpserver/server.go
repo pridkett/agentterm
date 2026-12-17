@@ -408,14 +408,7 @@ func (s *Server) mouse(ctx context.Context, in mouseIn) (*mcp.CallToolResult, er
 	s.markSound(t)
 	switch in.Action {
 	case "", "click":
-		if in.Shift || in.Alt || in.Ctrl || in.PixelX != 0 || in.PixelY != 0 {
-			if err = t.Mouse(ev); err == nil {
-				ev.Action = input.Release
-				err = t.Mouse(ev)
-			}
-		} else {
-			err = t.Click(ev.Button, ev.X, ev.Y)
-		}
+		err = t.MouseClick(ev)
 	case "press":
 		err = t.Mouse(ev)
 	case "release":
