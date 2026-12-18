@@ -211,11 +211,19 @@ func EncodeMouse(ev Mouse, m vt.Modes, cellSize image.Point) ([]byte, error) {
 // When the mode does not report releases (mode 9, or a wheel), only the
 // press is returned.
 func Click(b Button, x, y int, m vt.Modes, cellSize image.Point) ([]byte, error) {
-	press, err := EncodeMouse(Mouse{Action: Press, Button: b, X: x, Y: y}, m, cellSize)
+	return (Mouse{Button: b, X: x, Y: y}).Click(m, cellSize)
+}
+
+// Click encodes a press and release with the same modifiers and pixel
+// position. It ignores ev.Action and omits unsupported releases.
+func (ev Mouse) Click(m vt.Modes, cellSize image.Point) ([]byte, error) {
+	ev.Action = Press
+	press, err := EncodeMouse(ev, m, cellSize)
 	if err != nil {
 		return nil, err
 	}
-	release, err := EncodeMouse(Mouse{Action: Release, Button: b, X: x, Y: y}, m, cellSize)
+	ev.Action = Release
+	release, err := EncodeMouse(ev, m, cellSize)
 	if errors.Is(err, ErrNotReported) {
 		return press, nil
 	}
